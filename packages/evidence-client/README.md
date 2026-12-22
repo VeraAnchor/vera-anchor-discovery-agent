@@ -9,6 +9,9 @@ compiled `dist/`; tests run the TypeScript source through Node's native type str
 - `parseDatasetRef`, `parseSearchInput`: exact, case-sensitive, no coercion, explicit `testnet | mainnet`.
 - `createPublicationObservationSnapshot`: closed Explorer and Mirror source outcomes, required Mirror skips,
   derived checked claims, fixed unchecked claims and limitations. No aggregate, score or verified label.
+- `createPublicationObservation({ ref, explorer })`: the pure step behind `resolvePublication`, for adapters. `ref` is the
+  requested reference and `explorer` a resolved Explorer source outcome. Another network, key or version is rejected
+  as `inconsistent`. The result restates Explorer's report, carries `not_independently_checked` and no time.
 - `clientOutcome`, `reportUnavailable`, `staleReference`, `admitNetwork`: client gates, never SDK codes.
 - `DEFAULT_CAPABILITIES`, `createCapabilities`: networks disabled, operations and reports unsupported by default.
 - `createExplorerDatasetClient({ transport: { send }, clock: { now }, networks })`:
@@ -18,6 +21,11 @@ compiled `dist/`; tests run the TypeScript source through Node's native type str
   - `resolve(ref, signal?)`: one `GET /v1/datasets/{key}?network=N`. Active-version snapshot only (not historical
     resolution). Different active version is `stale_reference`. Version publication preferred; a Dataset fallback
     stays Dataset-scoped. No Mirror observation.
+  - `resolvePublication(ref, signal?)`: the same single GET and gates as `resolve`. Returns a `publication_resolution`
+    holding a publication observation and, separately, the receipt time. Only the requested version while it is active
+    and has its own message locator qualifies. Dataset-only, transaction-only or absent publications return the
+    `incomplete` client outcome without facts; a different active version returns `stale_reference`. Historical
+    versions cannot be resolved.
   - Every request goes to `https://explorer.veraanchor.com` and is built by the client. The trusted transport gets a
     closed request and an `AbortSignal` and returns status, exact headers, raw body bytes, final URL and redirect
     state. The client rejects redirects, a changed final URL, non-JSON, malformed UTF-8, BOM, duplicate JSON keys,

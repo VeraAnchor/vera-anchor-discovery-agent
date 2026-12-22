@@ -5,6 +5,7 @@ export { admitNetwork, clientOutcome, isClientReason, reportUnavailable, staleRe
 export {
   createPublicationObservationSnapshot, deriveCheckedClaims, normalizeTransactionId, requiredMirrorSkip,
 } from "./observation.ts";
+export { createPublicationObservation } from "./publication-observation.ts";
 export { createCapabilities, DEFAULT_CAPABILITIES } from "./capabilities.ts";
 export type {
   ExplorerDetailRequest, ExplorerSearchRequest, ExplorerTransport, ExplorerTransportFailure, ExplorerTransportResponse,
@@ -12,12 +13,12 @@ export type {
 } from "./interfaces.ts";
 // Explorer Dataset client: I/O only through the injected transport; receipt time only through the injected clock.
 export {
-  createExplorerDatasetClient, EXPLORER_GATE_REASONS, NOT_INDEPENDENTLY_CHECKED, projectTitle, RESOLUTION_GAPS,
-  RESOLUTION_LIMITATIONS, SEARCH_LIMITATIONS, TITLE_MAX_UNITS,
+  createExplorerDatasetClient, EXPLORER_GATE_REASONS, projectTitle, RESOLUTION_GAPS, SEARCH_LIMITATIONS, TITLE_MAX_UNITS,
 } from "./explorer.ts";
 export type {
   ActiveResolution, Cancelled, ExplorerDatasetClient, ExplorerGateOutcome, ExplorerGateReason, ExplorerGateStatus,
-  InvalidInput, Receipt, ResolutionGap, ResolveOutcome, SearchCandidate, SearchOutcome, SearchResults,
+  InvalidInput, PublicationResolution, Receipt, ResolutionGap, ResolveOutcome, ResolvePublicationOutcome, SearchCandidate,
+  SearchOutcome, SearchResults,
 } from "./explorer.ts";
 export {
   detailUrl, EXPLORER_API_ORIGIN, EXPLORER_MAX_RESPONSE_BYTES, EXPLORER_TIMEOUT_MS, EXPLORER_WEB_ORIGIN, explorerWebUrl,

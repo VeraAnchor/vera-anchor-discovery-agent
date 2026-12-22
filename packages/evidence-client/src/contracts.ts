@@ -148,6 +148,39 @@ export interface PublicationObservationSnapshot {
   readonly limitations: readonly Limitation[];
 }
 
+// ---- Explorer-only publication observation (03:55-68) ----
+
+export const NOT_INDEPENDENTLY_CHECKED = "not_independently_checked";
+export const RESOLUTION_LIMITATIONS = Object.freeze([
+  "explorer_claims_only", "active_version_snapshot", "not_historical_resolution", "origin_unauthenticated",
+  "freshness_unknown", "no_mirror_observation", "no_policy_authority",
+] as const);
+
+// A publication reference bound to the requested version UUID, with a complete message locator.
+export interface VersionPublicationLocator extends PublicationLocator {
+  readonly entityKind: "dataset_version";
+  readonly topicId: string;
+  readonly sequenceNumber: number;
+  readonly messageId: string;
+}
+
+// What Explorer reported for exactly `ref` while that version was active. No receipt time, so equal facts give
+// equal values.
+export interface DatasetPublicationObservation {
+  readonly kind: typeof OBSERVATION_MODE;
+  readonly source: "explorer";
+  readonly mode: "active_version_snapshot";
+  readonly ref: DatasetRef;
+  readonly datasetId: string;
+  readonly version: number;
+  readonly datasetFingerprint: string;
+  readonly manifestHash: string | null;
+  readonly publication: VersionPublicationLocator;
+  readonly check: typeof NOT_INDEPENDENTLY_CHECKED;
+  readonly uncheckedClaims: readonly UncheckedClaim[];
+  readonly limitations: readonly (typeof RESOLUTION_LIMITATIONS)[number][];
+}
+
 // ---- Client-level outcomes (never SDK codes) ----
 
 export const CLIENT_OUTCOME_REASONS = Object.freeze({

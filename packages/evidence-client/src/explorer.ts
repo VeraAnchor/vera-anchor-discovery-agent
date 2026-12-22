@@ -1,10 +1,13 @@
 // Public Explorer Dataset client (03:44-68). Injected transport and receipt clock only. One GET per operation,
 // no retry, no pagination follow, no substitution. Outputs are fresh, allowlisted and deeply frozen.
 import type {
-  Capabilities, ClientOutcome, DatasetRef, ExplorerDatasetObservation, ExplorerSourceOutcome, Network, PublicationLocator,
-  UncheckedClaim, ValidationError, Validated,
+  Capabilities, ClientOutcome, DatasetPublicationObservation, DatasetRef, ExplorerDatasetObservation, ExplorerSourceOutcome,
+  Network, PublicationLocator, UncheckedClaim, ValidationError, Validated,
 } from "./contracts.ts";
-import { DATASET_KEY_PATTERN, EVIDENCE_TYPE, NETWORKS, UNCHECKED_CLAIMS, UUID_PATTERN } from "./contracts.ts";
+import {
+  DATASET_KEY_PATTERN, EVIDENCE_TYPE, NETWORKS, NOT_INDEPENDENTLY_CHECKED, RESOLUTION_LIMITATIONS, UNCHECKED_CLAIMS,
+  UUID_PATTERN,
+} from "./contracts.ts";
 import { createCapabilities } from "./capabilities.ts";
 import { deepFreeze, fail, hasHostileControl, isError, isWellFormedUtf16, pass, readClosed } from "./internal.ts";
 import { tokenInteger } from "./json.ts";
@@ -12,6 +15,7 @@ import { requiredMirrorSkip } from "./observation.ts";
 import { admitNetwork, clientOutcome, staleReference } from "./outcomes.ts";
 import type { PublicationGroup } from "./publication.ts";
 import { readPublicationGroup, selectPublication } from "./publication.ts";
+import { createPublicationObservation, incompletePublicationReason } from "./publication-observation.ts";
 import type { ExplorerHttpRequest, GateResult, TransportOutcome } from "./transport.ts";
 import { buildRequest, detailUrl, dispatch, explorerWebUrl, headerValues, NETWORK_HEADER, searchUrl } from "./transport.ts";
 import { datasetKeyError, parseDatasetRef, parseSearchInput } from "./validate.ts";
@@ -38,16 +42,11 @@ export interface ExplorerGateOutcome {
 export const SEARCH_LIMITATIONS = Object.freeze([
   "explorer_claims_only", "single_page", "not_verification", "origin_unauthenticated", "freshness_unknown",
 ] as const);
-export const RESOLUTION_LIMITATIONS = Object.freeze([
-  "explorer_claims_only", "active_version_snapshot", "not_historical_resolution", "origin_unauthenticated",
-  "freshness_unknown", "no_mirror_observation", "no_policy_authority",
-] as const);
 export const RESOLUTION_GAPS = Object.freeze([
   "publication_unavailable", "version_publication_unavailable", "message_locator_unavailable", "mirror_not_observed",
 ] as const);
 export type ResolutionGap = (typeof RESOLUTION_GAPS)[number];
 
-export const NOT_INDEPENDENTLY_CHECKED = "not_independently_checked";
 export const TITLE_MAX_UNITS = 256;
 const CURSOR = /^[A-Za-z0-9_-]{1,2048}$/;
 const HEX512 = /^[0-9a-f]{128}$/;
@@ -93,16 +92,25 @@ export interface ActiveResolution {
   readonly limitations: readonly (typeof RESOLUTION_LIMITATIONS)[number][];
 }
 
+// The observation holds only Explorer facts. The receipt says when this client read them.
+export interface PublicationResolution {
+  readonly kind: "publication_resolution";
+  readonly observation: DatasetPublicationObservation;
+  readonly receipt: Receipt;
+}
+
 export interface InvalidInput { readonly kind: "invalid_input"; readonly error: ValidationError }
 export interface Cancelled { readonly kind: "cancelled" }
 
 export type SearchOutcome = SearchResults | InvalidInput | ClientOutcome | Cancelled | TransportOutcome | ExplorerGateOutcome;
 export type ResolveOutcome = ActiveResolution | InvalidInput | ClientOutcome | Cancelled | TransportOutcome | ExplorerGateOutcome;
+export type ResolvePublicationOutcome = PublicationResolution | Exclude<ResolveOutcome, ActiveResolution>;
 
 export interface ExplorerDatasetClient {
   readonly capabilities: Capabilities;
   search(input: unknown, signal?: AbortSignal): Promise<SearchOutcome>;
   resolve(ref: unknown, signal?: AbortSignal): Promise<ResolveOutcome>;
+  resolvePublication(ref: unknown, signal?: AbortSignal): Promise<ResolvePublicationOutcome>;
 }
 
 // ---- Helpers ----
@@ -239,13 +247,10 @@ function projectPage(value: unknown, network: Network, limit: number, receipt: R
 
 // ---- Active detail (03:55-58,63-68) ----
 
-const INCOMPLETE_BY_SKIP = Object.freeze({
-  PUBLICATION_UNAVAILABLE: "publication_unavailable",
-  DATASET_ONLY_PUBLICATION: "version_publication_unavailable",
-  MESSAGE_LOCATOR_UNAVAILABLE: "message_locator_unavailable",
-} as const);
+type ResolvedExplorer = Extract<ExplorerSourceOutcome, { status: "resolved" }>;
 
-function projectDetail(value: unknown, ref: DatasetRef, receipt: Receipt): ResolveOutcome {
+// Explorer wire parsing and gates. Everything after this works on the normalized source outcome only.
+function readDetail(value: unknown, ref: DatasetRef): ResolvedExplorer | ExplorerGateOutcome | ClientOutcome {
   if (!isPlainObject(value)) return gate("unavailable", "response_invalid");
   const f = (k: string) => own(value, k);
   // SDK priority: row network syntax, key syntax and presence, then the remaining consumed fields (02:60).
@@ -289,9 +294,13 @@ function projectDetail(value: unknown, ref: DatasetRef, receipt: Receipt): Resol
     ref: { ...ref }, datasetId: did.value, version, datasetFingerprint: fp.value,
     manifestHash: mh.value as string | null, publication,
   };
-  const asSource: ExplorerSourceOutcome = { source: "explorer", status: "resolved", reasonCode: null, observation };
-  const skip = requiredMirrorSkip(asSource);
-  const incompleteReason = skip === null || skip === "EXPLORER_NOT_RESOLVED" ? null : INCOMPLETE_BY_SKIP[skip];
+  return { source: "explorer", status: "resolved", reasonCode: null, observation };
+}
+
+function projectResolution(explorer: ResolvedExplorer, ref: DatasetRef, receipt: Receipt): ActiveResolution {
+  const { observation } = explorer;
+  const { publication } = observation;
+  const incompleteReason = incompletePublicationReason(explorer);
   const gaps: ResolutionGap[] = incompleteReason === null ? [] : [incompleteReason];
   gaps.push("mirror_not_observed");
   return deepFreeze({
@@ -299,7 +308,7 @@ function projectDetail(value: unknown, ref: DatasetRef, receipt: Receipt): Resol
     mode: "active_version_snapshot" as const,
     observation,
     publicationScope: publication === null ? null : publication.entityKind,
-    mirrorEligible: skip === null,
+    mirrorEligible: requiredMirrorSkip(explorer) === null,
     incomplete: incompleteReason === null ? null : clientOutcome("incomplete", incompleteReason),
     gaps,
     explorerUrl: explorerWebUrl(ref.network, ref.datasetKey),
@@ -308,6 +317,14 @@ function projectDetail(value: unknown, ref: DatasetRef, receipt: Receipt): Resol
     uncheckedClaims: [...UNCHECKED_CLAIMS],
     limitations: [...RESOLUTION_LIMITATIONS],
   });
+}
+
+function projectPublication(explorer: ResolvedExplorer, ref: DatasetRef, receipt: Receipt): ResolvePublicationOutcome {
+  const made = createPublicationObservation({ ref, explorer });
+  // Unreachable while readDetail is at least as strict as the observation contract; fails closed if that changes.
+  if (!made.ok) return gate("unavailable", "response_invalid");
+  if (made.value.kind === "client") return made.value;
+  return deepFreeze({ kind: "publication_resolution" as const, observation: made.value, receipt: { ...receipt } });
 }
 
 // ---- Client ----
@@ -394,24 +411,37 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
     return isAborted(signal) ? cancelled() : outcome;
   }
 
-  async function resolve(input: unknown, signal?: AbortSignal): Promise<ResolveOutcome> {
+  type Failure = Exclude<ResolveOutcome, ActiveResolution>;
+  // One detail GET for both resolve operations; they differ only in the projection of a resolved outcome.
+  async function readActive<T>(
+    input: unknown, signal: AbortSignal | undefined, project: (explorer: ResolvedExplorer, ref: DatasetRef, receipt: Receipt) => T,
+  ): Promise<T | Failure> {
     const parsed = parseDatasetRef(input);
     if (!parsed.ok) return invalidInput(parsed.error);
     const ref = parsed.value;
     const denied = admitNetwork(capabilities, ref.network);
     if (denied) return denied;
-    const outcome = await withSignal(signal, async (s) => {
+    const outcome = await withSignal<T | Failure>(signal, async (s) => {
       const g = await dispatch(sendFn, buildRequest("detail", ref.network, detailUrl(ref.network, ref.datasetKey)), s);
       if (isAborted(signal)) return cancelled();
       if (g.kind !== "body") return gateFailure(g);
       const receipt = readReceipt(nowFn);
       const h = networkHeaderGate(g.headers, ref.network);
       if (h) return h;
-      return projectDetail(g.value, ref, receipt);
+      const detail = readDetail(g.value, ref);
+      return "kind" in detail ? detail : project(detail, ref, receipt);
     });
     // Last check before this promise settles; the await above leaves a window after withSignal's own check.
     return isAborted(signal) ? cancelled() : outcome;
   }
 
-  return pass({ capabilities, search, resolve });
+  // Not async: another promise layer would reopen a window after readActive's last cancellation check.
+  function resolve(input: unknown, signal?: AbortSignal): Promise<ResolveOutcome> {
+    return readActive<ActiveResolution>(input, signal, projectResolution);
+  }
+  function resolvePublication(input: unknown, signal?: AbortSignal): Promise<ResolvePublicationOutcome> {
+    return readActive<ResolvePublicationOutcome>(input, signal, projectPublication);
+  }
+
+  return pass({ capabilities, search, resolve, resolvePublication });
 }

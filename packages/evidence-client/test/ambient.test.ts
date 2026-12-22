@@ -11,7 +11,7 @@ test("source has no ambient I/O, clock, randomness, storage or dependency import
   const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
   assert.deepEqual(files.sort(), [
     "capabilities.ts", "contracts.ts", "explorer.ts", "index.ts", "interfaces.ts", "internal.ts", "json.ts", "observation.ts",
-    "outcomes.ts", "publication.ts", "transport.ts", "validate.ts",
+    "outcomes.ts", "publication-observation.ts", "publication.ts", "transport.ts", "validate.ts",
   ]);
   const forbidden = [
     /\bfetch\s*\(/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bcrypto\b/, /\bsetTimeout\b/, /\bsetInterval\b/,

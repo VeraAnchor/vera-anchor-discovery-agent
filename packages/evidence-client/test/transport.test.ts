@@ -198,6 +198,7 @@ test("cancellation before dispatch, in flight and ignored by transport; zero ret
 
 const operations = [
   { name: "resolve", body: eligible(), run: (h: ReturnType<typeof harness>, s?: AbortSignal) => h.client.resolve(ref(), s), ok: "resolution" },
+  { name: "resolvePublication", body: eligible(), run: (h: ReturnType<typeof harness>, s?: AbortSignal) => h.client.resolvePublication(ref(), s), ok: "publication_resolution" },
   { name: "search", body: page(), run: (h: ReturnType<typeof harness>, s?: AbortSignal) => h.client.search(searchInput(), s), ok: "search_results" },
 ];
 

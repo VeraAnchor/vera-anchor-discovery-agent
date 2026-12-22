@@ -112,7 +112,8 @@ function negativeReasonAllowed(source: SourceId, status: string, reason: unknown
 
 const OUTCOME_FIELDS = Object.freeze(["source", "status", "reasonCode", "observation"]);
 
-function readExplorer(value: unknown, ref: DatasetRef): ExplorerSourceOutcome | E {
+// Shared with publication-observation.ts; not exported from the package root.
+export function readExplorer(value: unknown, ref: DatasetRef): ExplorerSourceOutcome | E {
   const f = closed(value, OUTCOME_FIELDS, "explorer");
   if (isError(f)) return f;
   if (f.get("source") !== "explorer") return bad("explorer.source");
