@@ -1,0 +1,22 @@
+{
+  "name": "@veraanchor/evidence-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Private foundation for the Vera Anchor public evidence client: closed contracts, strict validation and immutable values. No I/O.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  }
+}
