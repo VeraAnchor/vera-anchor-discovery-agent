@@ -3,9 +3,12 @@
 // Transport requirements the client cannot enforce itself: HTTPS 443 to the fixed origin only, public-address
 // and TLS-name checks, redirect "error", credentials omitted, no ambient headers or cookies, decoded-body
 // abort at maxResponseBytes, timeoutMs per read, AbortSignal propagation through DNS, connect and body.
-// On abort the transport must stop reading, release its resources and settle at once: the client waits for send to
-// settle before reporting cancelled, so that outcome never hides a read that is still running.
+// On abort the transport must stop reading, release its resources and settle at once. The client waits for send to
+// settle before reporting cancelled, so that outcome never hides a read that is still running. That wait ends at the
+// client's own deadline: deadline_exceeded says a transport that ignores the abort may still be running.
 import type { Network } from "./contracts.ts";
+import type { Deadline } from "./deadline.ts";
+import { raceDeadline } from "./deadline.ts";
 import { deepFreeze } from "./internal.ts";
 import { decodeTokenJson } from "./json.ts";
 
@@ -13,6 +16,8 @@ export const EXPLORER_API_ORIGIN = "https://explorer.veraanchor.com";
 export const EXPLORER_WEB_ORIGIN = "https://veraanchor.com";
 export const EXPLORER_MAX_RESPONSE_BYTES = 524_288;
 export const EXPLORER_TIMEOUT_MS = 3000;
+// Client-owned bound on one operation, whatever the transport does. Whole milliseconds.
+export const EXPLORER_DEADLINE_MS = Object.freeze({ min: 100, max: 30_000, default: 10_000 } as const);
 export const HEADER_LIMITS = Object.freeze({ count: 128, nameUnits: 256, valueUnits: 8192 } as const);
 export const NETWORK_HEADER = "x-hedera-network";
 
@@ -26,7 +31,8 @@ export interface ExplorerHttpRequest {
   readonly accept: "application/json";
   readonly network: Network;
   readonly maxResponseBytes: typeof EXPLORER_MAX_RESPONSE_BYTES;
-  readonly timeoutMs: typeof EXPLORER_TIMEOUT_MS;
+  // At most EXPLORER_TIMEOUT_MS and never more than what is left of the client's deadline.
+  readonly timeoutMs: number;
 }
 
 export type ExplorerHttpTransportFailure =
@@ -51,12 +57,14 @@ export interface ExplorerHttpTransport {
 
 // Transport-layer failure classes and whether each can be retryable. They carry no upstream data (error bodies are
 // dropped). connection_failed is the transport's typed transient failure; transport_failed is an untyped throw.
-// http_unavailable is retryable only for the statuses in TRANSIENT_STATUS.
+// http_unavailable is retryable only for the statuses in TRANSIENT_STATUS. timeout is reported by the transport or by
+// status 408 or 504; deadline_exceeded is the client's own deadline elapsing before the transport produced a
+// publishable terminal result, and no transport reply can produce it.
 export const TRANSPORT_FAILURES = Object.freeze({
   timeout: true, rate_limited: true, http_unavailable: true, connection_failed: true, transport_failed: false,
   list_unavailable: false, upstream_denied: false, upstream_rejected: false, unexpected_status: false, redirect_denied: false,
   final_url_mismatch: false, response_too_large: false, egress_denied: false, response_malformed: false,
-  media_type_invalid: false, encoding_invalid: false, json_invalid: false,
+  media_type_invalid: false, encoding_invalid: false, json_invalid: false, deadline_exceeded: true,
 } as const);
 export type TransportFailure = keyof typeof TRANSPORT_FAILURES;
 
@@ -89,10 +97,10 @@ export function explorerWebUrl(network: Network, datasetKey: string): string {
   return `${EXPLORER_WEB_ORIGIN}/datasets/${encodeURIComponent(datasetKey)}?network=${network}`;
 }
 
-export function buildRequest(operation: ExplorerOperation, network: Network, url: string): ExplorerHttpRequest {
+export function buildRequest(operation: ExplorerOperation, network: Network, url: string, remainingMs: number): ExplorerHttpRequest {
   return deepFreeze({
     operation, method: "GET" as const, url, accept: "application/json" as const, network,
-    maxResponseBytes: EXPLORER_MAX_RESPONSE_BYTES, timeoutMs: EXPLORER_TIMEOUT_MS,
+    maxResponseBytes: EXPLORER_MAX_RESPONSE_BYTES, timeoutMs: Math.min(EXPLORER_TIMEOUT_MS, remainingMs),
   });
 }
 
@@ -189,30 +197,33 @@ function statusFailure(operation: ExplorerOperation, status: number): TransportF
   return "unexpected_status";
 }
 
-// One dispatch, no retry, no fallback. Gating order: transport reply shape, redirect and final URL, size,
-// status, media type, strict UTF-8 and JSON. Error bodies are never read.
+// One dispatch, no retry, no fallback. Precedence: an elapsed deadline, then an aborted ctl, then the transport's own
+// result. Gating order: transport reply shape, redirect and final URL, size, status, media type, strict UTF-8 and
+// JSON. Error bodies are never read. On expiry ctl is aborted after the outcome is fixed.
 export async function dispatch(
   send: (request: ExplorerHttpRequest, signal: AbortSignal) => unknown,
-  request: ExplorerHttpRequest,
-  signal: AbortSignal,
+  operation: ExplorerOperation,
+  network: Network,
+  url: string,
+  ctl: AbortController,
+  deadline: Deadline,
 ): Promise<GateResult> {
-  let reply: unknown;
-  try {
-    reply = await send(request, signal);
-  } catch {
-    return signal.aborted ? { kind: "cancelled" } : transportOutcome("transport_failed");
-  }
-  if (signal.aborted) return { kind: "cancelled" };
-  const r = copyResponse(reply);
+  const s = await raceDeadline(
+    deadline, (remainingMs) => send(buildRequest(operation, network, url, remainingMs), ctl.signal), () => ctl.abort(),
+  );
+  if (s.kind === "expired") return transportOutcome("deadline_exceeded");
+  if (ctl.signal.aborted) return { kind: "cancelled" };
+  if (s.kind === "rejected") return transportOutcome("transport_failed");
+  const r = copyResponse(s.value);
   if (r === null) return transportOutcome("response_malformed");
   if ("failure" in r) {
     const f = FAILURE_MAP[r.failure];
     return f === "cancelled" ? { kind: "cancelled" } : transportOutcome(f);
   }
   if (r.redirected !== false) return transportOutcome(r.redirected === true ? "redirect_denied" : "response_malformed");
-  if (r.finalUrl !== request.url) return transportOutcome("final_url_mismatch");
+  if (r.finalUrl !== url) return transportOutcome("final_url_mismatch");
   if (r.body.byteLength > EXPLORER_MAX_RESPONSE_BYTES) return transportOutcome("response_too_large");
-  const sf = statusFailure(request.operation, r.status);
+  const sf = statusFailure(operation, r.status);
   if (sf === "not_found") return { kind: "not_found" };
   if (sf === "http_unavailable") return transportOutcome(sf, TRANSIENT_STATUS.includes(r.status));
   if (sf !== null) return transportOutcome(sf);

@@ -1,5 +1,5 @@
-// Public Explorer Dataset client (03:44-68). Injected transport and receipt clock only. One GET per operation,
-// no retry, no pagination follow, no substitution. Outputs are fresh, allowlisted and deeply frozen.
+// Public Explorer Dataset client (03:44-68). Injected transport and receipt clock, client-owned deadline. One GET per
+// operation, no retry, no pagination follow, no substitution. Outputs are fresh, allowlisted and deeply frozen.
 import type {
   Capabilities, ClientOutcome, DatasetPublicationObservation, DatasetRef, ExplorerDatasetObservation, ExplorerSourceOutcome,
   Network, PublicationLocator, UncheckedClaim, ValidationError, Validated,
@@ -9,6 +9,8 @@ import {
   UUID_PATTERN,
 } from "./contracts.ts";
 import { createCapabilities } from "./capabilities.ts";
+import type { Deadline, Scheduler } from "./deadline.ts";
+import { SYSTEM_SCHEDULER } from "./deadline.ts";
 import { deepFreeze, fail, hasHostileControl, isError, isWellFormedUtf16, pass, readClosed } from "./internal.ts";
 import { tokenInteger } from "./json.ts";
 import { requiredMirrorSkip } from "./observation.ts";
@@ -17,7 +19,9 @@ import type { PublicationGroup } from "./publication.ts";
 import { readPublicationGroup, selectPublication } from "./publication.ts";
 import { createPublicationObservation, incompletePublicationReason } from "./publication-observation.ts";
 import type { ExplorerHttpRequest, GateResult, TransportOutcome } from "./transport.ts";
-import { buildRequest, detailUrl, dispatch, explorerWebUrl, headerValues, NETWORK_HEADER, searchUrl } from "./transport.ts";
+import {
+  detailUrl, dispatch, EXPLORER_DEADLINE_MS, explorerWebUrl, headerValues, NETWORK_HEADER, searchUrl,
+} from "./transport.ts";
 import { datasetKeyError, parseDatasetRef, parseSearchInput } from "./validate.ts";
 
 // ---- Closed output vocabulary (proposed, client layer; never SDK codes) ----
@@ -346,14 +350,29 @@ function readReceipt(now: Now): Receipt {
   return { source: "explorer", receivedAt: t };
 }
 
+function readDeadlineMs(value: unknown): number | ValidationError {
+  if (typeof value !== "number") return { code: "wrong_type", field: "deadlineMs" };
+  if (!Number.isInteger(value) || value < EXPLORER_DEADLINE_MS.min || value > EXPLORER_DEADLINE_MS.max) {
+    return { code: "value_invalid", field: "deadlineMs" };
+  }
+  return value;
+}
+
 const isAborted = (signal: unknown): boolean => signal instanceof AbortSignal && signal.aborted;
+
+const isExpired = (outcome: unknown): boolean =>
+  isPlainObject(outcome) && own(outcome, "kind").value === "transport" && own(outcome, "failure").value === "deadline_exceeded";
+
+// Whether the caller's abort replaces this outcome. It replaces every outcome except an elapsed deadline: by then the
+// transport had not settled, and cancelled would hide a read that may still be running.
+const cancels = (signal: unknown, outcome: unknown): boolean => isAborted(signal) && !isExpired(outcome);
 
 // Links a caller signal to a client-owned one; the transport only ever sees the client-owned signal.
 // A listener on the caller's signal is not enough: an earlier one can stop the event and leave the transport reading.
 // AbortSignal.any follows the caller's abort state itself, and nothing else can reach that dependent signal. The
 // extra controller keeps the caller's abort reason out of the transport.
-// Cancellation is terminal: an outcome of any kind is dropped once the caller's signal is aborted.
-async function withSignal<T>(signal: unknown, run: (s: AbortSignal) => Promise<T>): Promise<T | Cancelled | InvalidInput> {
+// Cancellation is terminal: once the caller's signal is aborted, any outcome but an elapsed deadline is dropped.
+async function withSignal<T>(signal: unknown, run: (ctl: AbortController) => Promise<T>): Promise<T | Cancelled | InvalidInput> {
   if (signal !== undefined && !(signal instanceof AbortSignal)) return invalidInput({ code: "wrong_type", field: "signal" });
   if (signal?.aborted === true) return cancelled();
   const ctl = new AbortController();
@@ -361,8 +380,8 @@ async function withSignal<T>(signal: unknown, run: (s: AbortSignal) => Promise<T
   const onAbort = () => ctl.abort();
   link?.addEventListener("abort", onAbort, { once: true });
   try {
-    const outcome = await run(ctl.signal);
-    return isAborted(signal) ? cancelled() : outcome;
+    const outcome = await run(ctl);
+    return cancels(signal, outcome) ? cancelled() : outcome;
   } finally {
     link?.removeEventListener("abort", onAbort);
   }
@@ -374,9 +393,15 @@ function gateFailure(g: Exclude<GateResult, { kind: "body" }>): Cancelled | Tran
   return g;
 }
 
-// Options: { transport: { send }, clock: { now }, networks?: { testnet?, mainnet? } }. Closed; networks default off.
+// Options: { transport: { send }, clock: { now }, networks?: { testnet?, mainnet? }, deadlineMs? }. Closed; networks
+// default off. deadlineMs is a whole number within EXPLORER_DEADLINE_MS and bounds every operation.
 export function createExplorerDatasetClient(options: unknown): Validated<ExplorerDatasetClient> {
-  const top = readClosed(options, ["transport", "clock", "networks"], null);
+  return createScheduledClient(options, SYSTEM_SCHEDULER);
+}
+
+// The scheduler is a test boundary. Not exported from the package root, and never read from options.
+export function createScheduledClient(options: unknown, scheduler: Scheduler): Validated<ExplorerDatasetClient> {
+  const top = readClosed(options, ["transport", "clock", "networks", "deadlineMs"], null);
   if (isError(top)) return fail(top.code, top.field);
   if (!top.has("transport")) return fail("missing_field", "transport");
   if (!top.has("clock")) return fail("missing_field", "clock");
@@ -389,6 +414,9 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
   const caps = createCapabilities(top.has("networks") ? { networks: top.get("networks") } : {});
   if (!caps.ok) return fail(caps.error.code, caps.error.field);
   const capabilities = caps.value;
+  const ms = top.has("deadlineMs") ? readDeadlineMs(top.get("deadlineMs")) : EXPLORER_DEADLINE_MS.default;
+  if (typeof ms !== "number") return fail(ms.code, ms.field);
+  const deadline: Deadline = Object.freeze({ scheduler, ms });
   const sendFn: Send = (request, signal) => Reflect.apply(send, transport, [request, signal]);
   const nowFn: Now = () => Reflect.apply(now, clock, []);
 
@@ -398,9 +426,9 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
     const { network, q, limit } = parsed.value;
     const denied = admitNetwork(capabilities, network);
     if (denied) return denied;
-    const outcome = await withSignal(signal, async (s) => {
-      const g = await dispatch(sendFn, buildRequest("search", network, searchUrl(network, q, limit)), s);
-      if (isAborted(signal)) return cancelled();
+    const outcome = await withSignal(signal, async (ctl) => {
+      const g = await dispatch(sendFn, "search", network, searchUrl(network, q, limit), ctl, deadline);
+      if (cancels(signal, g)) return cancelled();
       if (g.kind !== "body") return gateFailure(g);
       const receipt = readReceipt(nowFn);
       const h = networkHeaderGate(g.headers, network);
@@ -408,7 +436,7 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
       return projectPage(g.value, network, limit, receipt);
     });
     // Last check before this promise settles; the await above leaves a window after withSignal's own check.
-    return isAborted(signal) ? cancelled() : outcome;
+    return cancels(signal, outcome) ? cancelled() : outcome;
   }
 
   type Failure = Exclude<ResolveOutcome, ActiveResolution>;
@@ -421,9 +449,9 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
     const ref = parsed.value;
     const denied = admitNetwork(capabilities, ref.network);
     if (denied) return denied;
-    const outcome = await withSignal<T | Failure>(signal, async (s) => {
-      const g = await dispatch(sendFn, buildRequest("detail", ref.network, detailUrl(ref.network, ref.datasetKey)), s);
-      if (isAborted(signal)) return cancelled();
+    const outcome = await withSignal<T | Failure>(signal, async (ctl) => {
+      const g = await dispatch(sendFn, "detail", ref.network, detailUrl(ref.network, ref.datasetKey), ctl, deadline);
+      if (cancels(signal, g)) return cancelled();
       if (g.kind !== "body") return gateFailure(g);
       const receipt = readReceipt(nowFn);
       const h = networkHeaderGate(g.headers, ref.network);
@@ -432,7 +460,7 @@ export function createExplorerDatasetClient(options: unknown): Validated<Explore
       return "kind" in detail ? detail : project(detail, ref, receipt);
     });
     // Last check before this promise settles; the await above leaves a window after withSignal's own check.
-    return isAborted(signal) ? cancelled() : outcome;
+    return cancels(signal, outcome) ? cancelled() : outcome;
   }
 
   // Not async: another promise layer would reopen a window after readActive's last cancellation check.

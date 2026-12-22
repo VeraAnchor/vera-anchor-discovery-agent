@@ -5,22 +5,26 @@ import { fileURLToPath } from "node:url";
 import { snapshotInput, ref } from "./fixtures.ts";
 import { eligible, jsonHeaders, page, T } from "./explorer-fixtures.ts";
 
-// Static: package source contains no ambient I/O, clocks, randomness, storage or MCP/handle machinery.
+// Static: package source contains no ambient I/O, clocks, randomness, storage or MCP/handle machinery. The one exception
+// is the client-owned deadline: a timer and a monotonic clock, in deadline.ts only.
 test("source has no ambient I/O, clock, randomness, storage or dependency imports", () => {
   const dir = fileURLToPath(new URL("../src/", import.meta.url));
   const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
   assert.deepEqual(files.sort(), [
-    "capabilities.ts", "contracts.ts", "explorer.ts", "index.ts", "interfaces.ts", "internal.ts", "json.ts", "observation.ts",
+    "capabilities.ts", "contracts.ts", "deadline.ts", "explorer.ts", "index.ts", "interfaces.ts", "internal.ts", "json.ts", "observation.ts",
     "outcomes.ts", "publication-observation.ts", "publication.ts", "transport.ts", "validate.ts",
   ]);
   const forbidden = [
-    /\bfetch\s*\(/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bcrypto\b/, /\bsetTimeout\b/, /\bsetInterval\b/,
+    /\bfetch\s*\(/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bcrypto\b/, /\bsetTimeout\b/, /\bclearTimeout\b/, /\bsetInterval\b/,
     /\bprocess\b/, /\brequire\s*\(/, /\bimport\s*\(/, /from\s+["'](?!\.\/)/, /\blocalStorage\b/, /\bindexedDB\b/,
     /\bWebSocket\b/, /\bXMLHttpRequest\b/, /\bconsole\b/, /\beval\b/, /\bFunction\s*\(/, /\bttl\b/i, /\bhandle\b/i, /\bsession\b/i, /\bcache\b/i,
   ];
   for (const f of files) {
     const text = readFileSync(dir + f, "utf8").replace(/\/\/.*$/gm, "");
-    for (const re of forbidden) assert.equal(re.test(text), false, `${f} matches ${re}`);
+    for (const re of forbidden) {
+      const allowed = f === "deadline.ts" && ["performance", "setTimeout", "clearTimeout"].some((n) => re.source === `\\b${n}\\b`);
+      assert.equal(re.test(text), allowed, `${f} matches ${re}`);
+    }
   }
 });
 
@@ -41,10 +45,11 @@ test("package manifest is private, ESM, dependency-free, unpublishable", () => {
   });
 });
 
-// Runtime: importing and exercising the public API touches no ambient capability.
+// Runtime: importing and exercising the public API touches no ambient capability, except one cleared deadline timer per
+// dispatched request.
 test("runtime import and calls perform no ambient I/O", async () => {
   const g = globalThis as Record<string, unknown>;
-  const names = ["fetch", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "WebSocket"];
+  const names = ["fetch", "setTimeout", "clearTimeout", "setInterval", "setImmediate", "queueMicrotask", "WebSocket"];
   const saved = new Map(names.map((n) => [n, g[n]]));
   const savedRandom = Math.random;
   const savedNow = Date.now;
@@ -73,9 +78,14 @@ test("runtime import and calls perform no ambient I/O", async () => {
       clock: { now: () => T },
       networks: { testnet: true },
     });
+    assert.deepEqual(calls, [], "import, pure calls and construction");
+    const armed: unknown[] = [], cleared: unknown[] = [];
+    g.setTimeout = (_fn: unknown, ms: unknown) => { armed.push(ms); return armed.length; };
+    g.clearTimeout = (id: unknown) => { cleared.push(id); };
     assert.equal((await made.value.search({ type: "dataset", network: "testnet", q: "demo" })).kind, "search_results");
     assert.equal((await made.value.resolve(ref())).kind, "resolution");
     assert.equal((await made.value.resolve({ ...ref(), network: "mainnet" })).kind, "client");
+    assert.deepEqual([armed, cleared], [[10_000, 10_000], [1, 2]], "one timer per request, each cleared; none when denied");
   } finally {
     for (const [n, v] of saved) g[n] = v;
     Math.random = savedRandom;
