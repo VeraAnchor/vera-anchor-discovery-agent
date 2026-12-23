@@ -55,7 +55,7 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  assert.deepEqual(files, ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
