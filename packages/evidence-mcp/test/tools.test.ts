@@ -131,6 +131,9 @@ function release() {
   return { core, sched, wire: real.wire, calls: spy.calls };
 }
 
+const isList = (v: unknown): v is readonly unknown[] => Array.isArray(v);
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object";
+
 const text = (o: T.CallOutcome): string => {
   assert.ok(o.kind === "result", JSON.stringify(o));
   return o.result.content[0].text;
@@ -592,10 +595,10 @@ test("search: unchecked discovery only, pinned bytes, one GET on the named netwo
   assert.equal(text(o), SEARCH_GOLDEN);
   assert.ok(o.kind === "result");
   assert.equal(o.result.isError, false);
-  const out = o.result.structuredContent.outcome as { check: string; limitations: string[]; candidates: { check: string }[] };
+  const out = o.result.structuredContent.outcome;
   assert.equal(out.check, "not_independently_checked");
-  assert.ok(out.limitations.includes("not_verification"));
-  assert.ok(out.candidates.every((c) => c.check === "not_independently_checked"));
+  assert.ok(isList(out.limitations) && out.limitations.includes("not_verification"));
+  assert.ok(isList(out.candidates) && out.candidates.every((c) => isRecord(c) && c.check === "not_independently_checked"));
   assert.equal(/"kind":"(publication_resolution|publication_observation)"|verified|observation/.test(text(o)), false);
   assert.equal(q.calls.search, 1);
   assert.equal(q.calls.resolvePublication, 0);

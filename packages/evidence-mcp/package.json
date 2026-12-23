@@ -1,0 +1,29 @@
+{
+  "name": "@veraanchor/evidence-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Private transport-neutral core of the Vera Anchor public evidence MCP: tool descriptors, closed schemas, projection, admission and frame guards. No server, transport or I/O.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3"
+  }
+}
