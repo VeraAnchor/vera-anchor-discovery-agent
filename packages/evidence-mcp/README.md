@@ -1,8 +1,8 @@
 # @veraanchor/evidence-mcp (private, 0.0.0)
 
-The transport-neutral core of a public, read-only, Dataset-first evidence MCP. It is a library for this repository's
-later MCP adapter. It is **not** an MCP server: there is no executable, network transport or MCP SDK integration here
-yet, and nothing to add to an MCP client. An internal stdio transport exists but nothing starts it. Not published.
+The core of a public, read-only, Dataset-first evidence MCP, with an internal stdio transport and an internal adapter
+for the MCP SDK. It is **not** yet an MCP server you can run: there is no executable and no network transport, and
+nothing to add to an MCP client. Nothing in the package starts the transport or the adapter. Not published.
 
 ## What is implemented
 
@@ -13,9 +13,16 @@ yet, and nothing to add to an MCP client. An internal stdio transport exists but
   `rpcErrorMessage`.
 - An internal stdio transport (`src/stdio.ts`, not exported): bounded line framing over injected byte streams, the
   frame guards, bounded output with backpressure and a stall cutoff. See "Stdio transport" below.
+- An internal MCP SDK adapter (`src/sdkServer.ts`, not exported): the core served through
+  `@modelcontextprotocol/server` over that transport. See "MCP SDK adapter" below.
 
 The Evidence Client, its two parsers, the build identity and the scheduler are injected through structural interfaces.
-The package has no runtime dependencies and never imports the client. Importing it starts nothing: no timer, I/O or output.
+The package never imports the client. Importing the entry starts nothing: no timer, I/O or output.
+
+There is one runtime dependency, `@modelcontextprotocol/server`, pinned exactly at 2.6.0. It brings
+`@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`; the repository lockfile holds them at 4.6.7 and
+1.9.1. Only `src/sdkServer.ts` imports the SDK, and the entry does not load it. The OpenTelemetry package is an API
+surface the SDK depends on: this package collects no telemetry, registers no exporter and sends nothing anywhere.
 
 `src/index.ts` is the whole supported surface. Other modules in `dist/` are internal and cannot be imported by path.
 
@@ -24,9 +31,10 @@ The package has no runtime dependencies and never imports the client. Importing 
 | Layer | State |
 |---|---|
 | Core (this package) | implemented, tested offline |
-| Stdio transport (internal module) | implemented, tested offline and over real pipes; not yet compiled against the MCP SDK |
+| Stdio transport (internal module) | implemented, tested offline and over real pipes |
+| MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Node transport for Explorer reads | not implemented |
-| MCP SDK adapter, executable and process lifecycle | not implemented |
+| Executable and process lifecycle | not implemented |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -59,9 +67,49 @@ What the later process entry point must do, because this module does not:
 - Map diagnostic codes to stderr lines within the stderr limits, and keep everything else off stdout.
 - Know that the stall cutoff cannot fire inside a blocking write. Pipes are asynchronous on Linux; a terminal or a
   file as stdout is written synchronously by Node.
-- Use `createInFlight` for duplicate request IDs.
-- Decide how `receivedAt` reaches the call budget. The core samples its own clock when `call()` runs and has no option
-  for an earlier intake time yet, so time a request spent held behind congested output is not counted today.
+- Treat the message of an error given to the SDK's `onerror` option as untrusted text: report a fixed code, never
+  the message.
+
+## MCP SDK adapter (internal)
+
+`createSdkServing(core, transport, identity, { onEnd? })` returns `{ adapter, factory }`. The entry point builds the
+core first, then calls the SDK's `serveStdio(factory, { transport: adapter.transport })`, which starts the transport
+itself. The SDK owns revision choice, `initialize`, `server/discover`, `ping` and envelope checks. The core owns every
+tool decision; the adapter has no other route to a tool. Protocol revisions observed in tests: 2026-07-28, and
+2025-11-25 through `initialize`.
+
+- **Tools:** the five descriptors are listed with their frozen schemas, through the SDK's low-level handlers. The
+  SDK's validator is inert: the core validates, and it receives the peer's own argument object, not the SDK's copy.
+- **Errors:** every JSON-RPC error is rebuilt from its code with the fixed message. Text the SDK generated, error
+  data and anything a peer sent never reach the output. The supported-revision list on `-32022` is kept.
+- **Identity:** the peer's ID is restored exactly; the string `"1"` and the number `1` are different requests. The
+  adapter does this itself, so `createInFlight` is not used here.
+- **Cancellation:** a matching `notifications/cancelled` aborts the call and withholds its reply, even one already
+  queued for output. The tracking entry is released at once. The core keeps the execution permit until the work
+  underneath has stopped. A cancellation of `initialize` is ignored.
+- **Deadline:** the ten-second budget runs from `receivedAt`, the time the transport completed the request's line, on
+  the scheduler's clock. Time spent waiting for the SDK or behind congested output counts. A request whose budget is
+  already spent is answered `deadline_exceeded` without a client call or a token. No tool argument can set this time.
+
+Unanswered requests are limited to 64, `initialize` included. A request leaves the count when its reply has been
+written or dropped, when it is cancelled, or when the connection ends. Notifications and cancellations are never
+counted or refused. This limit is separate from the eight execution permits and from the transport's output queue,
+and nothing waits in it to run later.
+
+| Situation | Reply |
+|---|---|
+| A 65th request while 64 are unanswered | `-32603` `Internal error`, with that request's own ID. The call is not run |
+| A request whose ID is still unanswered | `-32600` `Invalid request`, null ID. The original is untouched |
+| An invalid envelope that carries an ID | `-32600`, null ID |
+| `subscriptions/listen` | `-32601` `Method not found`, with the request's ID |
+| A ninth concurrent tool call | tool result `server` / `busy`, as the core defines it |
+
+Known limits, both inherited from the transport's backpressure:
+
+- Bytes still unread in the operating system's pipe have no arrival time. While output is congested the transport
+  stops reading, so that wait is not counted against the budget.
+- For the same reason a cancellation still unread in the pipe is seen only when reading resumes, which can be after
+  the reply was written.
 
 ## Qualification state
 

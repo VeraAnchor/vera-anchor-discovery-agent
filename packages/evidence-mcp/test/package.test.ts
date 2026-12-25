@@ -1,6 +1,7 @@
 // Package contract: manifest, public entry inventory and import-time behavior. Offline.
 // The source is imported dynamically only, so that the first import of it in this file happens under the traps.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -55,18 +56,66 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
+  assert.deepEqual(files, ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "sdkServer.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
   ];
+  // The one exception: the SDK adapter imports the pinned SDK's main entry, once for values and once for types. That
+  // specifier is counted and set aside there; every other rule still applies to the adapter, and no other file may
+  // name a package at all.
+  const SDK_IMPORT = 'from "@modelcontextprotocol/server";';
   for (const f of files) {
-    const source = readFileSync(dir + f, "utf8").replace(/^\s*\/\/.*$/gm, "");
+    let source = readFileSync(dir + f, "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const sdkImports = source.split(SDK_IMPORT).length - 1;
+    assert.equal(sdkImports, f === "sdkServer.ts" ? 2 : 0, `${f} SDK imports`);
+    if (f === "sdkServer.ts") source = source.replaceAll(SDK_IMPORT, 'from "./sdk";');
+    assert.equal(source.includes("@modelcontextprotocol"), false, f);
     for (const re of forbidden) assert.equal(re.test(source), false, `${f} matches ${String(re)}`);
   }
 });
 
-test("the manifest is private, ESM, dist-only, free of runtime dependencies and of lifecycle scripts", () => {
+test("the entry's import graph is its own six modules: no SDK, adapter or transport is loaded through it", () => {
+  // Static closure over relative imports. The test above shows that no source file has a dynamic import.
+  const dir = at("../src/");
+  const closure = (entry: string): string[] => {
+    const seen = new Set<string>();
+    const visit = (f: string): void => {
+      if (seen.has(f)) return;
+      seen.add(f);
+      for (const m of readFileSync(dir + f, "utf8").matchAll(/from\s+["']\.\/([A-Za-z]+\.ts)["']/g)) visit(m[1] as string);
+    };
+    visit(entry);
+    return [...seen].sort();
+  };
+  assert.deepEqual(closure("index.ts"), ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  assert.equal(closure("sdkServer.ts").includes("index.ts"), false);
+
+  // At run time, in a fresh child with an empty environment: every module resolved while the entry loads. The same
+  // probe on the adapter is the positive control.
+  const probe = [
+    'import { registerHooks } from "node:module";',
+    "const seen = [];",
+    "registerHooks({ resolve(specifier, context, next) { const r = next(specifier, context); seen.push(r.url); return r; } });",
+    "const before = Object.getOwnPropertyNames(globalThis).length;",
+    "await import(process.argv[1]);",
+    "process.stdout.write(JSON.stringify({ seen, added: Object.getOwnPropertyNames(globalThis).length - before }));",
+  ].join("\n");
+  const load = (file: string): { seen: string[]; added: number } => {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", probe, at(`../src/${file}`)], { env: {}, shell: false, encoding: "utf8", timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    return JSON.parse(r.stdout) as { seen: string[]; added: number };
+  };
+  const entry = load("index.ts");
+  assert.deepEqual([...new Set(entry.seen.map((u) => u.slice(u.lastIndexOf("/") + 1)))].sort(), ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  assert.equal(entry.seen.some((u) => u.includes("node_modules") || u.startsWith("node:")), false);
+  assert.equal(entry.added, 0);
+  const adapter = load("sdkServer.ts");
+  assert.equal(adapter.seen.some((u) => u.includes("/node_modules/@modelcontextprotocol/server/")), true);
+});
+
+test("the manifest is private, ESM, dist-only, with the one exactly pinned SDK dependency and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
   assert.equal(pkg.version, "0.0.0");
@@ -75,7 +124,9 @@ test("the manifest is private, ESM, dist-only, free of runtime dependencies and 
   assert.deepEqual(pkg.exports, { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } });
   assert.deepEqual(pkg.files, ["dist"]);
   assert.deepEqual(pkg.engines, { node: "^24.0.0" });
-  for (const k of ["dependencies", "peerDependencies", "optionalDependencies", "bundleDependencies", "publishConfig", "bin", "main"]) {
+  // Exactly the MCP SDK server package at its qualified version: no range, no second runtime package.
+  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0" });
+  for (const k of ["peerDependencies", "optionalDependencies", "bundleDependencies", "publishConfig", "bin", "main"]) {
     assert.equal(k in pkg, false, k);
   }
   // Exact set and commands: any other script, npm lifecycle and publication hooks included, fails here.

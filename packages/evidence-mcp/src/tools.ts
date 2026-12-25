@@ -109,6 +109,10 @@ export interface CallOptions {
   readonly signal?: AbortSignal;
   // Set by the frame guard when the `limit` number token was not exactly representable (R:86).
   readonly limitInexact?: boolean;
+  // Set by the transport adapter, never from a tool argument: monotonic time, on the injected scheduler's clock, at
+  // which the request arrived. The budget runs from here (R:77). Without it the clock is read when call() runs. A value
+  // that is not finite or is later than now is a fixed error.
+  readonly receivedAt?: number;
 }
 
 export type CallOutcome =
@@ -322,7 +326,13 @@ export function createGatedCore(deps: CoreDeps, flags: QualificationFlags): Core
 
   function dispatch(name: unknown, args: unknown, options: CallOptions | undefined): CallOutcome | Promise<CallOutcome> {
     let startedAt: number | null;
-    try { startedAt = scheduler.now(); } catch { startedAt = null; }
+    try {
+      const now = scheduler.now();
+      const at = options?.receivedAt;
+      startedAt = at === undefined ? now : (typeof at === "number" && Number.isFinite(at) && at <= now ? at : null);
+    } catch {
+      startedAt = null;
+    }
     const signal = options?.signal;
     if (signal !== undefined && !(signal instanceof AbortSignal)) return RPC_INTERNAL;
     // A clock fault at intake is a fixed error, but a cancelled request is never answered (R:80).

@@ -1935,3 +1935,99 @@ test("delta decision B: a pending read keeps nothing of a caller that already ha
     }
   }
 });
+
+// ---- Intake time (R:77): the budget runs from the arrival the transport adapter reports ----
+
+test("receivedAt: the budget runs from arrival; 9,999 ms late is dispatched and expires one millisecond later", async () => {
+  const { core, sched, reads } = pendingCore();
+  sched.t = 50000;
+  const p = run(core, SEARCH, search(), { receivedAt: 50000 - 9999 });
+  await tick();
+  assert.equal(reads.length, 1);
+  assert.equal(await settled(p), undefined);
+  sched.advance(1);
+  assert.equal(text(await p), envelope(SEARCH, "testnet", DEADLINE, "retry_later"));
+  assert.equal(reads[0]?.signal.aborted, true);
+  // The live read keeps its permit until it stops.
+  assert.equal(core.admission.active(), 1);
+  reads[0]?.resolve(searchReply());
+  await tick();
+  assert.equal(core.admission.active(), 0);
+  assert.equal(sched.timers.size, 0);
+
+  // Without the option the clock is read when call() runs, as before: the same instant starts a full budget.
+  const q = run(core, SEARCH, search());
+  await tick();
+  sched.advance(9999);
+  assert.equal(await settled(q), undefined);
+  sched.advance(1);
+  assert.equal(text(await q), envelope(SEARCH, "testnet", DEADLINE, "retry_later"));
+  reads[1]?.resolve(searchReply());
+  await tick();
+  assert.equal(core.admission.active(), 0);
+});
+
+test("receivedAt: a budget already spent on arrival is a deadline with no client call, token, timer or permit", async () => {
+  const sched = fakeScheduler();
+  const s = scripted();
+  const core = make(deps(s.client, sched), TESTNET_ON);
+  sched.t = 50000;
+  for (const late of [10000, 10001, 3600000]) {
+    const sets = sched.sets;
+    assert.equal(text(await run(core, SEARCH, search(), { receivedAt: 50000 - late })), envelope(SEARCH, "testnet", DEADLINE, "retry_later"), String(late));
+    assert.equal(sched.sets, sets, String(late));
+  }
+  assert.equal(s.c.reads, 0);
+  assert.equal(core.admission.active(), 0);
+  assert.equal(sched.timers.size, 0);
+  assert.equal(await tokensLeft(core), 30);
+  // An arrival at the present instant is a full budget.
+  const o = await run(core, RESOLVE, ref(), { receivedAt: 50000 });
+  assert.ok(o.kind === "result");
+});
+
+test("receivedAt: local, blocked and invalid calls are answered as before, however late they are", async () => {
+  const { core, sched, calls } = release();
+  sched.t = 90000;
+  const late: T.CallOptions = { receivedAt: 1 };
+  assert.equal(text(await run(core, CAPS, {}, late)), text(await run(core, CAPS, {})));
+  assert.equal(text(await run(core, SEARCH, search(), late)), envelope(SEARCH, "testnet", NETWORK_DISABLED, "await_qualification"));
+  assert.equal(text(await run(core, RESOLVE, ref({ network: "mainnet" }), late)), envelope(RESOLVE, "mainnet", NETWORK_DISABLED, "await_qualification"));
+  assert.equal(text(await run(core, VERIFY, ref(), late)), envelope(VERIFY, "testnet", VERIFY_OUT, "await_qualification"));
+  assert.equal(text(await run(core, REPORT, ref(), late)), envelope(REPORT, "testnet", REPORT_OUT, "await_qualification"));
+  assert.equal(text(await run(core, SEARCH, search({ q: "" }), late)), text(await run(core, SEARCH, search({ q: "" }))));
+  assert.deepEqual(await run(core, "vera.unknown", {}, late), { kind: "rpc_error", code: -32602 });
+  assert.deepEqual(calls, { search: 0, resolvePublication: 0, capabilities: 0, other: [] });
+  assert.equal(core.admission.active(), 0);
+});
+
+test("receivedAt: a future, non-finite or non-number value fails closed, and no tool argument can set it", async () => {
+  const sched = fakeScheduler();
+  const s = scripted();
+  const core = make(deps(s.client, sched), TESTNET_ON);
+  sched.t = 5000;
+  const bad: unknown[] = [5001, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "4000", null, {}, 4000n];
+  for (const receivedAt of bad) {
+    // Deliberately outside the declared type: the option is read defensively.
+    const options = { receivedAt } as T.CallOptions;
+    assert.deepEqual(await run(core, SEARCH, search(), options), RPC_FAULT, String(receivedAt));
+    assert.deepEqual(await run(core, CAPS, {}, options), RPC_FAULT, String(receivedAt));
+  }
+  assert.equal(s.c.reads, 0);
+  assert.equal(core.admission.active(), 0);
+  assert.equal(sched.timers.size, 0);
+  // Cancellation keeps its precedence over the fault (R:80).
+  const cancelled = new AbortController();
+  cancelled.abort();
+  assert.deepEqual(await run(core, SEARCH, search(), { receivedAt: Number.NaN, signal: cancelled.signal }), { kind: "suppressed" });
+  // A member of that name in the arguments is an unknown field. It never reaches the budget.
+  for (const tool of [SEARCH, RESOLVE, VERIFY, REPORT]) {
+    const args = tool === SEARCH ? search({ receivedAt: 1 }) : ref({ receivedAt: 1 });
+    const o = await run(core, tool, args);
+    assert.ok(o.kind === "result");
+    assert.equal(o.result.structuredContent.outcome.kind, "invalid_input", tool);
+  }
+  assert.equal(text(await run(core, CAPS, { receivedAt: 1 })), invalid(CAPS, "unknown_field", null));
+  assert.equal(s.c.reads, 0);
+  assert.equal(await tokensLeft(core), 30);
+});
