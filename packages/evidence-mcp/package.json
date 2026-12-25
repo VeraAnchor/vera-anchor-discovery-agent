@@ -2,7 +2,7 @@
   "name": "@veraanchor/evidence-mcp",
   "version": "0.0.0",
   "private": true,
-  "description": "Private core of the Vera Anchor public evidence MCP: tool descriptors, closed schemas, projection, admission and frame guards, with an internal stdio transport and MCP SDK adapter. No executable; importing it starts nothing.",
+  "description": "Private local stdio server for the Vera Anchor public evidence MCP (vera-evidence-mcp), and its core: tool descriptors, closed schemas, projection, admission and frame guards. No network is qualified. Importing the entry starts nothing.",
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -10,6 +10,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
+  },
+  "bin": {
+    "vera-evidence-mcp": "dist/cli.js"
   },
   "files": [
     "dist"
@@ -23,7 +26,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.6.0"
+    "@modelcontextprotocol/server": "2.6.0",
+    "@veraanchor/evidence-client": "0.0.0"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

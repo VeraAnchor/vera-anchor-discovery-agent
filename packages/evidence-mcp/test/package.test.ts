@@ -56,27 +56,37 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "sdkServer.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
+  assert.deepEqual(files, ["admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
   ];
-  // The one exception: the SDK adapter imports the pinned SDK's main entry, once for values and once for types. That
-  // specifier is counted and set aside there; every other rule still applies to the adapter, and no other file may
-  // name a package at all.
+  // The exceptions, each counted and set aside in its one file; every other rule still applies there.
+  // - The SDK adapter imports the pinned SDK's main entry, once for values and once for types.
+  // - The executable's composition imports the SDK's stdio entry and the Evidence Client, once each.
+  // - The executable alone uses the process, timers and clocks, and loads the composition by one dynamic import.
   const SDK_IMPORT = 'from "@modelcontextprotocol/server";';
+  const SERVE_IMPORTS = ['from "@modelcontextprotocol/server/stdio";', 'from "@veraanchor/evidence-client";'];
+  const CLI_LOAD = 'await import("./serve.ts")';
+  const cliMay = [/\bprocess\b/, /\bsetTimeout\b/, /\bDate\b/, /\bperformance\b/].map(String);
   for (const f of files) {
     let source = readFileSync(dir + f, "utf8").replace(/^\s*\/\/.*$/gm, "");
     const sdkImports = source.split(SDK_IMPORT).length - 1;
     assert.equal(sdkImports, f === "sdkServer.ts" ? 2 : 0, `${f} SDK imports`);
     if (f === "sdkServer.ts") source = source.replaceAll(SDK_IMPORT, 'from "./sdk";');
+    for (const spec of SERVE_IMPORTS) {
+      assert.equal(source.split(spec).length - 1, f === "serve.ts" ? 1 : 0, `${f} ${spec}`);
+      if (f === "serve.ts") source = source.replace(spec, 'from "./package";');
+    }
+    assert.equal(source.split(CLI_LOAD).length - 1, f === "cli.ts" ? 1 : 0, `${f} dynamic import`);
+    if (f === "cli.ts") source = source.replace(CLI_LOAD, "");
     assert.equal(source.includes("@modelcontextprotocol"), false, f);
-    for (const re of forbidden) assert.equal(re.test(source), false, `${f} matches ${String(re)}`);
+    for (const re of f === "cli.ts" ? forbidden.filter((x) => !cliMay.includes(String(x))) : forbidden) assert.equal(re.test(source), false, `${f} matches ${String(re)}`);
   }
 });
 
-test("the entry's import graph is its own six modules: no SDK, adapter or transport is loaded through it", () => {
-  // Static closure over relative imports. The test above shows that no source file has a dynamic import.
+test("the entry's import graph is its own six modules: no SDK, adapter, transport or executable is loaded through it", () => {
+  // Static closure over relative imports. The test above shows that no source file but cli.ts has a dynamic import.
   const dir = at("../src/");
   const closure = (entry: string): string[] => {
     const seen = new Set<string>();
@@ -90,6 +100,9 @@ test("the entry's import graph is its own six modules: no SDK, adapter or transp
   };
   assert.deepEqual(closure("index.ts"), ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
   assert.equal(closure("sdkServer.ts").includes("index.ts"), false);
+  // Nothing imports the executable, and what it loads before its start-up checks is free of packages.
+  for (const f of readdirSync(dir)) assert.equal(f !== "cli.ts" && closure(f).includes("cli.ts"), false, f);
+  for (const f of ["sdkServer.ts", "serve.ts"]) assert.equal(closure("cli.ts").includes(f), false, f);
 
   // At run time, in a fresh child with an empty environment: every module resolved while the entry loads. The same
   // probe on the adapter is the positive control.
@@ -115,7 +128,7 @@ test("the entry's import graph is its own six modules: no SDK, adapter or transp
   assert.equal(adapter.seen.some((u) => u.includes("/node_modules/@modelcontextprotocol/server/")), true);
 });
 
-test("the manifest is private, ESM, dist-only, with the one exactly pinned SDK dependency and no lifecycle scripts", () => {
+test("the manifest is private, ESM, dist-only, with one bin, two exactly pinned dependencies and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
   assert.equal(pkg.version, "0.0.0");
@@ -124,9 +137,15 @@ test("the manifest is private, ESM, dist-only, with the one exactly pinned SDK d
   assert.deepEqual(pkg.exports, { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } });
   assert.deepEqual(pkg.files, ["dist"]);
   assert.deepEqual(pkg.engines, { node: "^24.0.0" });
-  // Exactly the MCP SDK server package at its qualified version: no range, no second runtime package.
-  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0" });
-  for (const k of ["peerDependencies", "optionalDependencies", "bundleDependencies", "publishConfig", "bin", "main"]) {
+  // Exactly the MCP SDK server package at its qualified version and this repository's Evidence Client: no range, no
+  // third runtime package.
+  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.0.0" });
+  const client = JSON.parse(readFileSync(at("../../evidence-client/package.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual([client.name, client.version, client.dependencies], ["@veraanchor/evidence-client", "0.0.0", undefined]);
+  // One executable, which is not an export: it can be run but not imported by path.
+  assert.deepEqual(pkg.bin, { "vera-evidence-mcp": "dist/cli.js" });
+  assert.equal(readFileSync(at("../src/cli.ts"), "utf8").startsWith("#!/usr/bin/env node\n"), true);
+  for (const k of ["peerDependencies", "optionalDependencies", "bundleDependencies", "publishConfig", "main"]) {
     assert.equal(k in pkg, false, k);
   }
   // Exact set and commands: any other script, npm lifecycle and publication hooks included, fails here.

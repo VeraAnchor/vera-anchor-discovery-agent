@@ -1,8 +1,56 @@
 # @veraanchor/evidence-mcp (private, 0.0.0)
 
-The core of a public, read-only, Dataset-first evidence MCP, with an internal stdio transport and an internal adapter
-for the MCP SDK. It is **not** yet an MCP server you can run: there is no executable and no network transport, and
-nothing to add to an MCP client. Nothing in the package starts the transport or the adapter. Not published.
+A public, read-only, Dataset-first evidence MCP: the local stdio server `vera-evidence-mcp` and its core. It needs no
+account, credentials, configuration or network. **No network is qualified yet**, so search and resolve are refused, and
+verification and reports are unsupported. Not published: it is installed from locally built tarballs. Not yet tested
+with third-party MCP clients.
+
+## Install and run
+
+Requires Node 24. Build and pack both packages from the repository root, the client first:
+
+```
+npm run build -w @veraanchor/evidence-client
+npm run build -w @veraanchor/evidence-mcp
+npm pack -w @veraanchor/evidence-client -w @veraanchor/evidence-mcp --pack-destination <dir>
+```
+
+Then install both tarballs in one command, in a directory of your own, and start the server through its bin:
+
+```
+npm install --ignore-scripts <dir>/veraanchor-evidence-client-0.0.0.tgz <dir>/veraanchor-evidence-mcp-0.0.0.tgz
+./node_modules/.bin/vera-evidence-mcp
+```
+
+Both are needed because the client is not in a registry. The MCP SDK and its dependencies come from the npm registry.
+An MCP client starts the server itself: give it the absolute path of that bin, no arguments and no variables. Started by
+hand in a terminal, the server prints nothing and waits for JSON-RPC lines on stdin.
+
+There are no options. The server refuses to start with any argument, on a Node major other than 24, or while one of
+`NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY` or `SSLKEYLOGFILE` is set, whatever its value.
+Values are never read.
+
+### How it ends
+
+| Event | stderr | Exit code |
+|---|---|---|
+| End of input | none | 0 |
+| `SIGINT`, `SIGTERM` or `SIGHUP`, also while still loading | none | 0 |
+| The same or another signal again | none | unchanged |
+| The reader of stdout has gone (`EPIPE`) | `output_epipe` | 0 |
+| Any other stream or transport failure | its fixed code, such as `input_error` or `output_stalled` | 1 |
+| Uncaught exception or unhandled rejection | `fatal` | 1, at once |
+| Shutdown not finished after 2,000 ms | `shutdown_timeout` | 1 |
+| Start-up refused | `arguments_unsupported`, `node_unsupported`, `environment_refused` or `startup_failed` | 2 |
+
+The first event decides. It stops input, aborts outstanding work and drops replies that were not yet handed to stdout: a
+client that wants its answers keeps stdin open until it has read them. A frame already handed over is finished if it is
+read within the 2,000 ms. A process killed by `SIGKILL`, or by a signal in its first moments before Node has run any of
+this code, ends without any of it.
+
+stdout carries protocol frames only. stderr carries fixed one-word codes and nothing else, each at most once per process.
+`sdk_error` means the SDK reported a problem, for example a request for an unknown protocol revision; the connection
+continues, and the SDK's text is never shown.
 
 ## What is implemented
 
@@ -15,14 +63,18 @@ nothing to add to an MCP client. Nothing in the package starts the transport or 
   frame guards, bounded output with backpressure and a stall cutoff. See "Stdio transport" below.
 - An internal MCP SDK adapter (`src/sdkServer.ts`, not exported): the core served through
   `@modelcontextprotocol/server` over that transport. See "MCP SDK adapter" below.
+- The executable `vera-evidence-mcp`: `src/cli.ts` (process and start-up checks), `src/lifecycle.ts` (signals, exit codes,
+  shutdown grace) and `src/serve.ts` (production composition). None is exported.
 
-The Evidence Client, its two parsers, the build identity and the scheduler are injected through structural interfaces.
-The package never imports the client. Importing the entry starts nothing: no timer, I/O or output.
+The core takes the Evidence Client, its two parsers, the build identity and the scheduler through structural interfaces.
+Only `src/serve.ts` imports the client. Importing the entry starts nothing: no timer, I/O or output, and no server.
 
-There is one runtime dependency, `@modelcontextprotocol/server`, pinned exactly at 2.6.0. It brings
-`@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`; the repository lockfile holds them at 4.6.7 and
-1.9.1. Only `src/sdkServer.ts` imports the SDK, and the entry does not load it. The OpenTelemetry package is an API
-surface the SDK depends on: this package collects no telemetry, registers no exporter and sends nothing anywhere.
+There are two runtime dependencies, both pinned exactly: `@veraanchor/evidence-client` 0.0.0 from this repository, which has
+none of its own, and `@modelcontextprotocol/server` 2.6.0. The latter brings `@modelcontextprotocol/core` 2.6.0, `zod`
+and `@opentelemetry/api`; the repository lockfile holds them at 4.6.7 and 1.9.1, but an install without a lockfile takes
+the newest versions the SDK's ranges allow. Only `src/sdkServer.ts` and `src/serve.ts` import the SDK, and the entry loads
+neither. The OpenTelemetry package is an API surface the SDK depends on: this package collects no telemetry, registers
+no exporter and sends nothing anywhere.
 
 `src/index.ts` is the whole supported surface. Other modules in `dist/` are internal and cannot be imported by path.
 
@@ -33,8 +85,8 @@ surface the SDK depends on: this package collects no telemetry, registers no exp
 | Core (this package) | implemented, tested offline |
 | Stdio transport (internal module) | implemented, tested offline and over real pipes |
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
-| Node transport for Explorer reads | not implemented |
-| Executable and process lifecycle | not implemented |
+| Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
+| Node transport for Explorer reads | not implemented. The executable gives the client a transport that refuses every request |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -58,7 +110,7 @@ satisfy, and time comes from the injected scheduler.
 - **End:** `close()`, end of input or any stream failure discards the unfinished line and unsent frames, rejects their
   sends and calls `onclose` once with a fixed reason.
 
-What the later process entry point must do, because this module does not:
+What a process entry point must do, because this module does not. `src/cli.ts`, `src/lifecycle.ts` and `src/serve.ts` do it:
 
 - Register signal handlers, choose exit codes and run the shutdown grace period.
 - Release stdin after `onclose` when input is still open: a paused stdin pipe alone keeps a Node process alive.
@@ -92,14 +144,15 @@ tool decision; the adapter has no other route to a tool. Protocol revisions obse
   already spent is answered `deadline_exceeded` without a client call or a token. No tool argument can set this time.
 
 Unanswered requests are limited to 64, `initialize` included. A request leaves the count when its reply has been
-written or dropped, when it is cancelled, or when the connection ends. Notifications and cancellations are never
-counted or refused. This limit is separate from the eight execution permits and from the transport's output queue,
-and nothing waits in it to run later.
+written or dropped, when it is cancelled, or when the connection ends. A reply that is still queued for output has
+reached nobody, so its request counts as unanswered until that reply is handed to stdout or cancelled. Notifications
+and cancellations are never counted or refused. This limit is separate from the eight execution permits and from the
+transport's output queue, and nothing waits in it to run later.
 
 | Situation | Reply |
 |---|---|
 | A 65th request while 64 are unanswered | `-32603` `Internal error`, with that request's own ID. The call is not run |
-| A request whose ID is still unanswered | `-32600` `Invalid request`, null ID. The original is untouched |
+| A request whose ID is still unanswered, a queued reply included | `-32600` `Invalid request`, null ID. The original is untouched |
 | An invalid envelope that carries an ID | `-32600`, null ID |
 | `subscriptions/listen` | `-32601` `Method not found`, with the request's ID |
 | A ninth concurrent tool call | tool result `server` / `busy`, as the core defines it |
@@ -128,8 +181,10 @@ exact Dataset version. Neither is verification, and no output says so. Explorer 
 Requires Node 24 and the repository's locked development dependencies. From the repository root:
 
 - `npm run test -w @veraanchor/evidence-mcp`: runs the TypeScript tests directly in Node.
-- `npm run typecheck -w @veraanchor/evidence-mcp`: checks `src/`, then `src/` and `test/` with the Node declarations.
-- `npm run build -w @veraanchor/evidence-mcp`: writes JavaScript and declarations for `src/` to `dist/`.
+- `npm run typecheck -w @veraanchor/evidence-mcp`: checks `src/` without host declarations, `cli.ts` excepted, then all of
+  `src/` and `test/` with the Node declarations. Tests and typecheck read the client's source and need no build of it.
+- `npm run build -w @veraanchor/evidence-mcp`: writes JavaScript and declarations for `src/` to `dist/`. It needs the
+  client's own `dist/`, so build `@veraanchor/evidence-client` first.
 
 **Build before you pack.** `dist/` is ignored by Git and nothing builds it automatically: there are no install, prepare or
 pack hooks. `npm pack` without a build produces a tarball with no code. The build does not remove old files, so delete

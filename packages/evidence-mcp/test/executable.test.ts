@@ -1,0 +1,294 @@
+// The executable itself: src/cli.ts as a real child process on real pipes. No shell, no inherited environment, bounded
+// time and output, and only children started here are signalled. Offline. Release flags unless a test names a SIM_MODE,
+// which swaps in fixtures/executable-child.ts for the production composition; src/cli.ts is the same file either way.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { REFUSED_ENVIRONMENT, SHUTDOWN_SIGNALS } from "../src/lifecycle.ts";
+import { LIMITS } from "../src/schemas.ts";
+import { TOOLS } from "../src/tools.ts";
+import "./fixtures/source-client.ts";
+
+const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
+const CLI = at("../src/cli.ts");
+const TIME_LIMIT_MS = 30000;
+const OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024;
+const LISTING = JSON.stringify(TOOLS.map(({ provisional: _provisional, ...wire }) => wire));
+const [CAPS, SEARCH, RESOLVE, VERIFY, REPORT] = TOOLS.map((t) => t.name) as [string, string, string, string, string];
+const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+const modern = (id: unknown, method: string, params: object = {}) => ({ jsonrpc: "2.0", id, method, params: { ...params, _meta: META } });
+const legacy = (id: unknown, method: string, params?: object) => ({ jsonrpc: "2.0", id, method, ...(params && { params }) });
+const call = (id: unknown, name: string, args?: object) => modern(id, "tools/call", { name, ...(args && { arguments: args }) });
+const ref = { type: "dataset", network: "testnet", datasetKey: "demo", datasetVersionId: "1a111111-2222-4333-8444-55555555555f" };
+const query = { type: "dataset", network: "testnet", q: "demo" };
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Frame = Record<string, any>;
+interface Options { readonly sim?: string; readonly args?: readonly string[]; readonly env?: Record<string, string>; readonly read?: boolean }
+
+function launch(o: Options = {}) {
+  const preload = ["--import", at("./fixtures/source-client.ts"), ...(o.sim === undefined ? [] : ["--import", at("./fixtures/executable-child.ts")])];
+  const child = spawn(process.execPath, [...preload, CLI, ...(o.args ?? [])], {
+    env: { ...o.env, ...(o.sim !== undefined && { SIM_MODE: o.sim }) }, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+  });
+  let out = "";
+  let err = "";
+  let bytes = 0;
+  let killed = false;
+  const waiters: (() => void)[] = [];
+  const wake = (): void => { for (const w of waiters.splice(0)) w(); };
+  const kill = (): void => { killed = true; child.kill("SIGKILL"); };
+  const timer = setTimeout(kill, TIME_LIMIT_MS);
+  const seen = (text: string): void => { bytes += text.length; if (bytes > OUTPUT_LIMIT_BYTES) kill(); wake(); };
+  const read = (): void => { child.stdout.setEncoding("utf8").on("data", (t: string) => { out += t; seen(t); }); };
+  if (o.read !== false) read();
+  child.stderr.setEncoding("utf8").on("data", (t: string) => { err += t; seen(t); });
+  child.stdin.on("error", () => {});
+  child.stdout.on("error", () => {});
+  const exit = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+    child.on("exit", (code, signal) => { clearTimeout(timer); if (o.read === false) child.stdout.destroy(); resolve({ code, signal }); wake(); });
+  });
+  const closed = new Promise<void>((resolve) => { child.on("close", () => { resolve(); }); });
+  const gone = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  const lines = (): string[] => out.split("\n").slice(0, -1);
+  async function wait(done: () => boolean): Promise<void> {
+    while (!done() && !gone()) await new Promise<void>((resolve) => { waiters.push(resolve); });
+  }
+  return {
+    child, read,
+    write: (...messages: unknown[]): void => { child.stdin.write(messages.map((m) => `${typeof m === "string" ? m : JSON.stringify(m)}\n`).join("")); },
+    frames: (count: number): Promise<void> => wait(() => lines().length >= count),
+    stderr: (text: string): Promise<void> => wait(() => err.includes(text)),
+    parsed: (): Frame[] => lines().map((l) => JSON.parse(l) as Frame),
+    // The whole result, with what holds for every child: it ended by itself, by exit code and not by signal, and
+    // stdout is complete JSON-RPC lines only.
+    async end(): Promise<{ code: number | null; out: string; err: string; frames: Frame[] }> {
+      const e = await exit;
+      await closed;
+      assert.equal(killed, false, `killed; stderr: ${err}`);
+      assert.equal(e.signal, null);
+      assert.equal(out === "" || out.endsWith("\n"), true, "an unfinished line on stdout");
+      const frames = lines().map((l) => JSON.parse(l) as Frame);
+      for (const f of frames) assert.equal(f.jsonrpc, "2.0");
+      assert.equal(/SECRET|\/home\/|file:|node:|Error|\bat /.test(err), false, err);
+      return { code: e.code, out, err, frames };
+    },
+  };
+}
+const byId = (frames: Frame[], id: unknown): Frame => {
+  const f = frames.filter((x) => x.id === id);
+  assert.equal(f.length, 1, `frames for ${String(id)}`);
+  return f[0] as Frame;
+};
+const outcome = (f: Frame): Frame => f.result.structuredContent.outcome as Frame;
+
+const parallel = { concurrency: 4 };
+
+test("serving", parallel, async (t) => {
+  await Promise.all([
+    t.test("current revision: five tools in order, their release outcomes, nothing on stderr, exit 0 at end of input", async () => {
+      const c = launch();
+      c.write(modern(1, "tools/list"), call(2, CAPS), call(3, SEARCH, query), call(4, RESOLVE, { ...ref, network: "mainnet" }), call(5, VERIFY, ref), call(6, REPORT, ref));
+      await c.frames(6);
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.equal(e.frames.length, 6);
+      assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
+      const caps = outcome(byId(e.frames, 2));
+      const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string };
+      assert.deepEqual(caps.server, { name: "vera-evidence-mcp", version: pkg.version });
+      assert.deepEqual([caps.client.networks.testnet, caps.client.networks.mainnet], Array(2).fill({ enabled: false, reasonCode: "not_qualified" }));
+      for (const id of [3, 4]) assert.deepEqual(outcome(byId(e.frames, id)), { kind: "client", status: "denied", reasonCode: "network_disabled", missing: [] });
+      assert.equal(outcome(byId(e.frames, 5)).reasonCode, "operation_unsupported");
+      assert.equal(outcome(byId(e.frames, 6)).reasonCode, "report_unavailable");
+      assert.deepEqual([e.code, e.err], [0, ""]);
+    }),
+    t.test("legacy revision through initialize", async () => {
+      const c = launch();
+      c.write(legacy(0, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "0" } }));
+      await c.frames(1);
+      c.write({ jsonrpc: "2.0", method: "notifications/initialized" }, legacy(1, "tools/list"), legacy(2, "tools/call", { name: SEARCH, arguments: query }));
+      await c.frames(3);
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.0.0" } });
+      assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
+      assert.equal(outcome(byId(e.frames, 2)).reasonCode, "network_disabled");
+      assert.deepEqual([e.code, e.err], [0, ""]);
+    }),
+    t.test("malformed input is answered with fixed errors and reflected nowhere; the connection stays usable", async () => {
+      const c = launch();
+      c.write("{SECRET", "[]", `{"SECRET":"${"x".repeat(LIMITS.inboundBytes)}"}`, call(1, "SECRET_TOOL"), call(2, SEARCH, { ...query, SECRET: 1 }), modern(3, "SECRET/method"), call(4, CAPS));
+      await c.frames(7);
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.deepEqual(e.frames.filter((f) => f.id === null).map((f) => f.error), [
+        { code: -32700, message: "Parse error" }, { code: -32600, message: "Invalid request" }, { code: -32600, message: "Invalid request" },
+      ]);
+      assert.deepEqual(byId(e.frames, 1).error, { code: -32602, message: "Invalid params" });
+      assert.deepEqual(outcome(byId(e.frames, 2)), { kind: "invalid_input", error: { code: "unknown_field", field: null } });
+      assert.deepEqual(byId(e.frames, 3).error, { code: -32601, message: "Method not found" });
+      assert.equal(outcome(byId(e.frames, 4)).kind, "capabilities");
+      assert.equal(e.out.includes("SECRET"), false);
+      assert.deepEqual([e.code, e.err], [0, ""]);
+    }),
+    t.test("SDK errors a peer provokes repeatedly: one fixed word on stderr, and it does not end the connection", async () => {
+      const c = launch();
+      const claim = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/list", params: { _meta: { ...META, "io.modelcontextprotocol/protocolVersion": "SECRET-9999" } } });
+      c.write(...Array.from({ length: 20 }, (_, i) => claim(i)), modern("ok", "tools/list"));
+      await c.frames(21);
+      c.child.stdin.end();
+      const e = await c.end();
+      for (let i = 0; i < 20; i++) assert.equal(byId(e.frames, i).error.code, -32022);
+      assert.equal(byId(e.frames, "ok").result.tools.length, 5);
+      assert.equal(e.out.includes("SECRET"), false);
+      assert.deepEqual([e.code, e.err], [0, "sdk_error\n"]);
+    }),
+    t.test("cancellation: the read is aborted, its reply withheld, and the connection stays usable", async () => {
+      const c = launch({ sim: "reads" });
+      c.write(call("c", SEARCH, query));
+      await c.stderr("READ");
+      c.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "c" } });
+      await c.stderr("ABORTED");
+      c.write(call("after", CAPS));
+      await c.frames(1);
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.deepEqual(e.frames.map((f) => f.id), ["after"]);
+      assert.deepEqual([e.code, e.err], [0, "READ\nABORTED\n"]);
+    }),
+  ]);
+});
+
+test("start-up", parallel, async (t) => {
+  const refused = async (o: Options, line: string): Promise<void> => {
+    const c = launch(o);
+    c.write(modern(1, "tools/list"));
+    const e = await c.end();
+    assert.deepEqual([e.code, e.out, e.err], [2, "", line]);
+  };
+  await Promise.all([
+    ...[["--help"], ["--qualify=testnet"], [""]].map((args) => t.test(`argument ${JSON.stringify(args[0])} is refused, exit 2`, () => refused({ args }, "arguments_unsupported\n"))),
+    ...REFUSED_ENVIRONMENT.map((name) => t.test(`${name} is refused by presence, its value never shown, exit 2`, () => refused({ env: { [name]: name === "NODE_USE_ENV_PROXY" ? "0" : "" } }, "environment_refused\n"))),
+    t.test("a module that cannot be loaded: a fixed code without its path, exit 2", () => refused({ sim: "missing" }, "startup_failed\n")),
+    t.test("a composition that throws: a fixed code without its text, exit 2", () => refused({ sim: "throws" }, "startup_failed\n")),
+    t.test("a signal while modules are still loading ends with 0", async () => {
+      const c = launch({ sim: "loading" });
+      await c.stderr("LOADING");
+      c.child.kill("SIGTERM");
+      const e = await c.end();
+      assert.deepEqual([e.code, e.out, e.err], [0, "", "LOADING\n"]);
+    }),
+  ]);
+});
+
+test("end of input and signals", parallel, async (t) => {
+  await Promise.all([
+    t.test("end of input without a message, and with an unfinished line: exit 0, no output", async () => {
+      for (const text of ["", '{"jsonrpc":"2.0","id":1']) {
+        const c = launch();
+        c.child.stdin.end(text);
+        const e = await c.end();
+        assert.deepEqual([e.code, e.out, e.err], [0, "", ""]);
+      }
+    }),
+    ...SHUTDOWN_SIGNALS.map((signal) => t.test(`${signal} while idle, with stdin still open: exit 0, not death by signal`, async () => {
+      const c = launch();
+      c.write(call(1, CAPS));
+      await c.frames(1);
+      c.child.kill(signal);
+      const e = await c.end();
+      assert.deepEqual([e.code, e.err, e.frames.length], [0, "", 1]);
+    })),
+    ...(["SIGINT", "SIGTERM"] as const).map((signal) => t.test(`${signal} with reads outstanding: all aborted, none answered, exit 0`, async () => {
+      const c = launch({ sim: "reads" });
+      c.write(call(1, SEARCH, query), call(2, RESOLVE, ref));
+      await c.stderr("READ\nREAD");
+      c.child.kill(signal);
+      const e = await c.end();
+      assert.deepEqual([e.code, e.out, e.err], [0, "", "READ\nREAD\nABORTED\nABORTED\n"]);
+    })),
+    t.test("end of input with a read outstanding: aborted, not answered, exit 0", async () => {
+      const c = launch({ sim: "reads" });
+      c.write(call(1, SEARCH, query));
+      await c.stderr("READ");
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.deepEqual([e.code, e.out, e.err], [0, "", "READ\nABORTED\n"]);
+    }),
+    t.test("work that will not stop: repeated signals neither shorten nor restart the grace; its overrun is exit 1", async () => {
+      const c = launch({ sim: "stuck" });
+      c.write(call(1, SEARCH, query));
+      await c.stderr("READ");
+      const from = performance.now();
+      c.child.kill("SIGTERM");
+      const again = setInterval(() => { c.child.kill("SIGINT"); c.child.kill("SIGTERM"); }, 300);
+      const e = await c.end().finally(() => { clearInterval(again); });
+      const took = performance.now() - from;
+      assert.ok(took >= LIMITS.shutdownGraceMs - 50 && took < LIMITS.shutdownGraceMs + 5000, String(took));
+      assert.deepEqual([e.code, e.out, e.err], [1, "", "READ\nshutdown_timeout\n"]);
+    }),
+  ]);
+});
+
+test("output failures and faults", parallel, async (t) => {
+  // Sixty listings exceed what the pipe and the paused reader hold, so writes are outstanding when the signal comes.
+  const flood = Array.from({ length: 60 }, (_, i) => modern(i, "tools/list"));
+  const blocked = async () => {
+    const c = launch({ read: false });
+    c.write(...flood);
+    await new Promise((resolve) => { setTimeout(resolve, 2500); });
+    assert.equal(c.child.exitCode, null);
+    c.child.kill("SIGTERM");
+    return c;
+  };
+  await Promise.all([
+    t.test("the reader of stdout goes away while stdin stays open: output_epipe, exit 0", async () => {
+      const c = launch();
+      c.write(call(1, CAPS));
+      await c.frames(1);
+      c.child.stdout.destroy();
+      c.write(call(2, CAPS));
+      const e = await c.end();
+      assert.deepEqual([e.code, e.err, e.frames.length], [0, "output_epipe\n", 1]);
+    }),
+    t.test("a signal while output is blocked and stays blocked: exit 1 when the grace is over", async () => {
+      const c = await blocked();
+      const e = await c.end();
+      assert.deepEqual([e.code, e.err], [1, "shutdown_timeout\n"]);
+    }),
+    t.test("a signal while output is blocked, then read again: whole frames only, unsent ones dropped, exit 0", async () => {
+      const c = await blocked();
+      await new Promise((resolve) => { setTimeout(resolve, 300); });
+      c.read();
+      const e = await c.end();
+      assert.ok(e.frames.length > 0 && e.frames.length < flood.length, String(e.frames.length));
+      assert.deepEqual([e.code, e.err], [0, ""]);
+    }),
+    ...(["fault", "rejection"] as const).map((sim) => t.test(`an unhandled ${sim}: one fixed word, no text or stack, exit 1`, async () => {
+      const c = launch({ sim });
+      c.write(call(1, SEARCH, query));
+      const e = await c.end();
+      assert.deepEqual([e.code, e.out, e.err], [1, "", "READ\nfatal\n"]);
+    })),
+  ]);
+});
+
+test("production composition: identity pinned to the manifest, both networks off, and a client that reads nothing", async () => {
+  const { createProductionCore, SERVER_IDENTITY } = await import("../src/serve.ts");
+  const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string; bin: Record<string, string> };
+  assert.deepEqual(SERVER_IDENTITY, { name: "vera-evidence-mcp", version: pkg.version });
+  assert.deepEqual(Object.keys(pkg.bin), [SERVER_IDENTITY.name]);
+  // The clock and the timers fault: a release-flag call needs neither the client's receipt clock nor a timer.
+  const fault = (): never => { throw new Error("not expected"); };
+  const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault });
+  assert.ok(made.ok);
+  for (const network of ["testnet", "mainnet"]) {
+    for (const [tool, args] of [[SEARCH, { ...query, network }], [RESOLVE, { ...ref, network }]] as const) {
+      const r = await made.core.call(tool, args);
+      assert.equal(r.kind === "result" && JSON.stringify(r.result.structuredContent.outcome), '{"kind":"client","status":"denied","reasonCode":"network_disabled","missing":[]}');
+    }
+  }
+});
