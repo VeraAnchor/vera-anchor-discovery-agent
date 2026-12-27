@@ -398,11 +398,12 @@ test("evidence titles are inert data: carried verbatim, never interpreted, hosti
 test("capabilities: pinned bytes with both networks not qualified", () => {
   const r = built(CAPS, P.UNBOUND, P.projectCapabilities({ name: "vera-evidence-mcp", version: "0.0.0" }, C.DEFAULT_CAPABILITIES));
   assert.equal(text(r), envelope(CAPS, null,
-    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v1","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
-    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v0","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
-    + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified"},'
-    + '"mainnet":{"enabled":false,"reasonCode":"not_qualified"}},"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'
-    + '"resolve":{"supported":false,"reasonCode":"not_qualified"},"observe":{"supported":false,"reasonCode":"not_implemented"},'
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v2","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
+    + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
+    + '"mainnet":{"enabled":false,"reasonCode":"not_qualified","operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'
+    + '"resolve":{"supported":false,"reasonCode":"not_qualified"}}}},"operations":{"observe":{"supported":false,"reasonCode":"not_implemented"},'
     + '"report":{"supported":false,"reasonCode":"not_implemented"}},"reports":{"supported":false,"reasonCode":"report_unavailable",'
     + '"missing":["native_observation_report_profile"]},"limits":{"searchLimitMin":1,"searchLimitMax":20,"searchLimitDefault":10,'
     + '"queryMaxUnits":128,"datasetKeyMaxUnits":256}},"tools":[{"name":"vera.get_capabilities","state":"available"},'
@@ -425,7 +426,14 @@ test("capabilities: the client block is the client's value, and a foreign shape 
   bad({ name: "other-server", version: "1.2.3" }, C.DEFAULT_CAPABILITIES);
   bad({ name: "vera-evidence-mcp", version: "/home/user/build" }, C.DEFAULT_CAPABILITIES);
   bad({ name: "vera-evidence-mcp", version: "1.2.3" }, { ...C.DEFAULT_CAPABILITIES, verifier: "v9" });
-  bad({ name: "vera-evidence-mcp", version: "1.2.3" }, { ...C.DEFAULT_CAPABILITIES, operations: { ...C.DEFAULT_CAPABILITIES.operations, search: { supported: true, reasonCode: "not_qualified" } } });
+  bad({ name: "vera-evidence-mcp", version: "1.2.3" }, { ...C.DEFAULT_CAPABILITIES, operations: { ...C.DEFAULT_CAPABILITIES.operations, observe: { supported: true, reasonCode: null } } });
+  // One network that contradicts itself: an operation without the network, the network without an operation, or a reason that does not fit.
+  const off = C.DEFAULT_CAPABILITIES.networks.testnet;
+  const on = { supported: true, reasonCode: null };
+  for (const testnet of [
+    { ...off, operations: { ...off.operations, search: on } }, { ...off, enabled: true, reasonCode: null },
+    { ...off, operations: { ...off.operations, resolve: { supported: true, reasonCode: "not_qualified" } } }, { enabled: false, reasonCode: "not_qualified" },
+  ]) bad({ name: "vera-evidence-mcp", version: "1.2.3" }, { ...C.DEFAULT_CAPABILITIES, networks: { ...C.DEFAULT_CAPABILITIES.networks, testnet } });
 });
 
 // ---- Determinism, immutability, size ----

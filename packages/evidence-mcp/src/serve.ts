@@ -1,5 +1,6 @@
-// Production composition: the Evidence Client, the accepted core, the stdio transport and the SDK adapter, served by the
-// SDK's serveStdio. Internal: loaded by the executable only. It adds no dispatch, parsing, admission or deadline.
+// Production composition: the Explorer transport, the Evidence Client, the accepted core, the stdio transport and the SDK
+// adapter, served by the SDK's serveStdio. Internal: loaded by the executable only. It adds no dispatch, parsing,
+// admission or deadline.
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createExplorerDatasetClient, isStrictJsonText, parseDatasetRef, parseSearchInput } from "@veraanchor/evidence-client";
 import type { Scheduler } from "./admission.ts";
@@ -8,8 +9,10 @@ import { SERVER_NAME } from "./schemas.ts";
 import { createSdkServing } from "./sdkServer.ts";
 import { createStdioTransport } from "./stdio.ts";
 import type { ByteSink, ByteSource } from "./stdio.ts";
-import { createCore } from "./tools.ts";
-import type { CoreConstruction, EvidenceCore } from "./tools.ts";
+import { createGatedCore, QUALIFIED } from "./tools.ts";
+import type { CoreConstruction, EvidenceCore, QualificationFlags } from "./tools.ts";
+import { createExplorerHttpTransport } from "./transportNode.ts";
+import type { NodeHttp } from "./transportNode.ts";
 
 // The package version, as a literal: no manifest is read at run time. A test pins it to package.json (S:34).
 export const SERVER_IDENTITY = Object.freeze({ name: SERVER_NAME, version: "0.0.0" });
@@ -18,20 +21,30 @@ export interface ServeHost {
   readonly stdin: ByteSource;
   readonly stdout: ByteSink;
   readonly scheduler: Scheduler;
+  // DNS, TLS and HTTP for the Explorer transport. Untouched until a qualified read is dispatched.
+  readonly net: NodeHttp;
   // UTC instant for the client's receipts. No result carries it.
   readonly utcNow: () => string;
 }
 
-// This build has no Explorer transport, so every request would be refused here without I/O. None arrives: both networks
-// are off in the core and in the client.
-const REFUSING_TRANSPORT = Object.freeze({
-  send: () => Promise.resolve({ kind: "failure" as const, failure: "origin_denied" as const }),
-});
+export type CoreHost = Pick<ServeHost, "scheduler" | "utcNow" | "net">;
 
-export function createProductionCore(host: Pick<ServeHost, "scheduler" | "utcNow">): CoreConstruction {
-  const client = createExplorerDatasetClient({ transport: REFUSING_TRANSPORT, clock: { now: host.utcNow }, networks: {} });
+// The one composition. The same flags build the client and the gate, so an operation that is off is refused twice before
+// the transport. The flags parameter is a test boundary, as in createGatedCore: production passes QUALIFIED only.
+export function composeCore(host: CoreHost, flags: QualificationFlags): CoreConstruction {
+  const { scheduler, utcNow, net } = host;
+  let core: EvidenceCore | null = null;
+  // The core starts its own 60 s pause on every 429 and never shortens one, so the longer of the two holds (D2).
+  const transport = createExplorerHttpTransport({ net, scheduler, onRetryAfter: (ms) => { core?.admission.cooldown(ms); } });
+  const client = createExplorerDatasetClient({ transport, clock: { now: utcNow }, networks: flags });
   if (!client.ok) return { ok: false, reason: "deps_invalid" };
-  return createCore({ client: client.value, parseSearchInput, parseDatasetRef, identity: SERVER_IDENTITY, scheduler: host.scheduler });
+  const made = createGatedCore({ client: client.value, parseSearchInput, parseDatasetRef, identity: SERVER_IDENTITY, scheduler }, flags);
+  if (made.ok) core = made.core;
+  return made;
+}
+
+export function createProductionCore(host: CoreHost): CoreConstruction {
+  return composeCore(host, QUALIFIED);
 }
 
 export function serve(core: EvidenceCore, host: ServeHost, life: Lifecycle): void {

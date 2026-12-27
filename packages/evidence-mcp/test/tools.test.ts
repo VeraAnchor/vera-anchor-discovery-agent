@@ -59,7 +59,7 @@ const enc = new TextEncoder();
 type Wire = { requests: C.ExplorerHttpRequest[]; clock: number };
 
 // The committed client over a canned reply. `networks` is what the client is built with.
-function realClient(body: unknown | ((req: C.ExplorerHttpRequest) => unknown), networks: Record<string, boolean>, status = 200) {
+function realClient(body: unknown | ((req: C.ExplorerHttpRequest) => unknown), networks: Record<string, boolean> | T.QualificationFlags, status = 200) {
   const wire: Wire = { requests: [], clock: 0 };
   const r = C.createExplorerDatasetClient({
     transport: {
@@ -228,15 +228,25 @@ test("production flags: nothing is qualified, and the flags cannot be changed", 
 
 // ---- Construction ----
 
-test("construction fails when the client's enabled networks disagree with the qualification flags", () => {
+test("construction fails when the client's qualified operations disagree with the qualification flags", () => {
   const on = realClient(page(), { testnet: true }).client;
   const off = realClient(page(), {}).client;
   assert.deepEqual(T.createCore(deps(on)), { ok: false, reason: "capabilities_mismatch" });
   assert.deepEqual(T.createGatedCore(deps(off), TESTNET_ON), { ok: false, reason: "capabilities_mismatch" });
   assert.deepEqual(T.createGatedCore(deps(on), ALL_ON), { ok: false, reason: "capabilities_mismatch" });
   assert.equal(T.createGatedCore(deps(on), TESTNET_ON).ok, true);
-  // One qualified operation is enough for the network to be enabled.
-  assert.equal(T.createGatedCore(deps(on), { testnet: { search: true, resolve: false }, mainnet: { search: false, resolve: false } }).ok, true);
+  // Every operation is compared, not only whether its network is enabled: all 256 pairs, 16 of them equal.
+  const bits = [0, 1, 2, 3].flatMap((t) => [0, 1, 2, 3].map((m): T.QualificationFlags => ({
+    testnet: { search: (t & 1) > 0, resolve: (t & 2) > 0 }, mainnet: { search: (m & 1) > 0, resolve: (m & 2) > 0 },
+  })));
+  for (const client of bits) {
+    const d = deps(realClient(page(), client).client);
+    for (const gate of bits) {
+      const r = T.createGatedCore(d, gate);
+      if (client === gate) assert.equal(r.ok, true, JSON.stringify(gate));
+      else assert.deepEqual(r, { ok: false, reason: "capabilities_mismatch" });
+    }
+  }
   assert.equal(T.createCore(deps(off)).ok, true);
 });
 
@@ -264,15 +274,61 @@ test("construction and import start no timer and call no client method", () => {
 
 // ---- Tool 1 ----
 
+test("get_capabilities: every qualification state is advertised per network and operation, and the gate does what it says", async () => {
+  const body = (req: C.ExplorerHttpRequest) => (req.operation === "search"
+    ? page([row({ hedera_network: req.network })], req.network) : detail({ hedera_network: req.network }));
+  for (let i = 0; i < 16; i++) {
+    const flags: T.QualificationFlags = {
+      testnet: { search: (i & 1) > 0, resolve: (i & 2) > 0 }, mainnet: { search: (i & 4) > 0, resolve: (i & 8) > 0 },
+    };
+    const q = qualified(body, flags);
+    const o = await run(q.core, CAPS);
+    assert.ok(o.kind === "result" && !o.result.isError);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const caps = o.result.structuredContent.outcome as any;
+    let sent = 0;
+    for (const n of ["testnet", "mainnet"] as const) {
+      const on = flags[n].search || flags[n].resolve;
+      const op = (v: boolean) => ({ supported: v, reasonCode: v ? null : "not_qualified" });
+      assert.deepEqual(caps.client.networks[n], {
+        enabled: on, reasonCode: on ? null : "not_qualified", operations: { search: op(flags[n].search), resolve: op(flags[n].resolve) },
+      });
+      for (const [tool, args, qualifiedHere] of [[SEARCH, search({ network: n }), flags[n].search], [RESOLVE, ref({ network: n }), flags[n].resolve]] as const) {
+        const r = await run(q.core, tool, args);
+        assert.ok(r.kind === "result");
+        const kind = r.result.structuredContent.outcome.kind;
+        if (qualifiedHere) { sent++; assert.equal(kind, tool === SEARCH ? "search_results" : "publication_resolution"); }
+        else assert.equal(text(r), envelope(tool, n, on ? OPERATION_DISABLED : NETWORK_DISABLED, "await_qualification"));
+        assert.equal(q.wire.requests.length, sent);
+        if (qualifiedHere) assert.equal(q.wire.requests.at(-1)?.network, n);
+      }
+    }
+    // A tool is available once one network has its operation. Verification and reports never change.
+    const state = (v: boolean) => (v ? "available" : "not_qualified");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    assert.deepEqual(caps.tools.map((t: any) => t.state), [
+      "available", state(flags.testnet.search || flags.mainnet.search), state(flags.testnet.resolve || flags.mainnet.resolve), "unsupported", "unsupported",
+    ]);
+    assert.deepEqual(caps.client.operations, { observe: { supported: false, reasonCode: "not_implemented" }, report: { supported: false, reasonCode: "not_implemented" } });
+    assert.equal(caps.client.verifier, null);
+    for (const [tool, reason] of [[VERIFY, "operation_unsupported"], [REPORT, "report_unavailable"]] as const) {
+      const r = await run(q.core, tool, ref());
+      assert.ok(r.kind === "result" && r.result.structuredContent.outcome.reasonCode === reason);
+    }
+    assert.equal(q.wire.requests.length, sent);
+  }
+});
+
 test("get_capabilities: pinned bytes, both networks not qualified, local only", async () => {
   const r = release();
   const o = await run(r.core, CAPS, {});
   assert.equal(text(o), envelope(CAPS, null,
-    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v1","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
-    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v0","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
-    + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified"},'
-    + '"mainnet":{"enabled":false,"reasonCode":"not_qualified"}},"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'
-    + '"resolve":{"supported":false,"reasonCode":"not_qualified"},"observe":{"supported":false,"reasonCode":"not_implemented"},'
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v2","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
+    + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
+    + '"mainnet":{"enabled":false,"reasonCode":"not_qualified","operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'
+    + '"resolve":{"supported":false,"reasonCode":"not_qualified"}}}},"operations":{"observe":{"supported":false,"reasonCode":"not_implemented"},'
     + '"report":{"supported":false,"reasonCode":"not_implemented"}},"reports":{"supported":false,"reasonCode":"report_unavailable",'
     + '"missing":["native_observation_report_profile"]},"limits":{"searchLimitMin":1,"searchLimitMax":20,"searchLimitDefault":10,'
     + '"queryMaxUnits":128,"datasetKeyMaxUnits":256}},"tools":[{"name":"vera.get_capabilities","state":"available"},'
@@ -573,10 +629,8 @@ test("a parser that throws or answers out of contract fails closed", async () =>
 // ---- Simulated qualification: real client, fake wire ----
 
 function qualified(body: unknown | ((req: C.ExplorerHttpRequest) => unknown), flags: T.QualificationFlags = TESTNET_ON, status = 200) {
-  const on: Record<string, boolean> = {};
-  for (const n of ["testnet", "mainnet"] as const) if (flags[n].search || flags[n].resolve) on[n] = true;
   const sched = fakeScheduler();
-  const real = realClient(body, on, status);
+  const real = realClient(body, flags, status);
   const spy = counting(real.client);
   const core = make(deps(spy.port, sched), flags);
   spy.calls.capabilities = 0;

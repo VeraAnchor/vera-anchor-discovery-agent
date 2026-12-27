@@ -30,21 +30,26 @@ test("identity constants", () => {
   assert.equal(S.PACKAGE_NAME, "@veraanchor/evidence-mcp");
   assert.equal(S.SERVER_NAME, "vera-evidence-mcp");
   assert.equal(S.RESULT_SCHEMA_VERSION, "va.evidence-mcp.result.v1");
-  assert.equal(S.CAPABILITIES_VERSION, "va.evidence-mcp.capabilities.v1");
+  assert.equal(S.CAPABILITIES_VERSION, "va.evidence-mcp.capabilities.v2");
   assert.deepEqual(S.NETWORKS, ["testnet", "mainnet"]);
 });
 
-test("five tools in the frozen order with the v1 states", () => {
+test("five tools in the frozen order, with states that follow the two read operations only", () => {
   assert.deepEqual(S.TOOL_NAMES, [
     "vera.get_capabilities", "vera.search_public_evidence", "vera.resolve_public_evidence", "vera.verify_public_evidence",
     "vera.build_verification_report",
   ]);
   assert.equal(
-    JSON.stringify(S.TOOL_STATES),
+    JSON.stringify(S.toolStates(false, false)),
     '[{"name":"vera.get_capabilities","state":"available"},{"name":"vera.search_public_evidence","state":"not_qualified"},'
     + '{"name":"vera.resolve_public_evidence","state":"not_qualified"},{"name":"vera.verify_public_evidence","state":"unsupported"},'
     + '{"name":"vera.build_verification_report","state":"unsupported"}]',
   );
+  for (const [search, resolve] of [[true, false], [false, true], [true, true]] as const) {
+    const states = S.toolStates(search, resolve);
+    assert.deepEqual(states.map((t) => t.name), S.TOOL_NAMES);
+    assert.deepEqual(states.map((t) => t.state), ["available", search ? "available" : "not_qualified", resolve ? "available" : "not_qualified", "unsupported", "unsupported"]);
+  }
 });
 
 test("limits object is the addendum's closed object, byte for byte", () => {
@@ -88,7 +93,7 @@ test("input schemas are the contract's raw values, byte for byte", () => {
 });
 
 test("every exported value is deeply frozen and rejects mutation", () => {
-  for (const v of [S.LIMITS, S.TOOL_NAMES, S.TOOL_STATES, S.NETWORKS, S.OUTPUT_SCHEMAS, S.TRANSPORT_FAILURES, S.SERVER_STATUSES,
+  for (const v of [S.LIMITS, S.TOOL_NAMES, S.toolStates(true, false), S.NETWORKS, S.OUTPUT_SCHEMAS, S.TRANSPORT_FAILURES, S.SERVER_STATUSES,
     S.REMEDIES, S.SEARCH_LIMITATIONS, S.RESOLUTION_LIMITATIONS, S.UNCHECKED_CLAIMS, S.VERIFY_MISSING, S.REPORT_MISSING,
     S.SCHEMA_KEYWORDS, ...ALL_SCHEMAS]) {
     assert.equal(deeplyFrozen(v), true);
@@ -182,11 +187,13 @@ test("the client's default capabilities value fits the nested client schema", ()
   const caps = (S.OUTPUT_SCHEMAS["vera.get_capabilities"].properties as Record<string, { oneOf: { properties: Record<string, S.JsonSchema> }[] }>).outcome?.oneOf[0]?.properties.client;
   assert.ok(caps !== undefined);
   assert.equal(S.conforms(caps, C.DEFAULT_CAPABILITIES), true);
-  const enabled = C.createCapabilities({ networks: { testnet: true } });
-  assert.ok(enabled.ok);
-  assert.equal(S.conforms(caps, enabled.value), true);
+  for (const testnet of [true, { search: true }, { resolve: true }, { search: true, resolve: true }, {}]) {
+    const enabled = C.createCapabilities({ networks: { testnet } });
+    assert.ok(enabled.ok);
+    assert.equal(S.conforms(caps, enabled.value), true, JSON.stringify(testnet));
+  }
   assert.equal(S.conforms(caps, { ...C.DEFAULT_CAPABILITIES, verifier: { name: "x" } }), false);
-  assert.equal(S.conforms(caps, { ...C.DEFAULT_CAPABILITIES, networks: { testnet: { enabled: true, reasonCode: "not_qualified" }, mainnet: C.DEFAULT_CAPABILITIES.networks.mainnet } }), false);
+  assert.equal(S.conforms(caps, { ...C.DEFAULT_CAPABILITIES, networks: { testnet: { ...C.DEFAULT_CAPABILITIES.networks.testnet, enabled: true }, mainnet: C.DEFAULT_CAPABILITIES.networks.mainnet } }), false);
 });
 
 test("review FIX 2: the nested client identity is the pinned client literal, never free text", () => {

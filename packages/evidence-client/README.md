@@ -12,8 +12,12 @@ compiled `dist/`; tests run the TypeScript source through Node's native type str
 - `createPublicationObservation({ ref, explorer })`: the pure step behind `resolvePublication`, for adapters. `ref` is the
   requested reference and `explorer` a resolved Explorer source outcome. Another network, key or version is rejected
   as `inconsistent`. The result restates Explorer's report, carries `not_independently_checked` and no time.
-- `clientOutcome`, `reportUnavailable`, `staleReference`, `admitNetwork`: client gates, never SDK codes.
-- `DEFAULT_CAPABILITIES`, `createCapabilities`: networks disabled, operations and reports unsupported by default.
+- `clientOutcome`, `reportUnavailable`, `staleReference`, `admitNetwork`, `admitOperation`: client gates, never SDK codes.
+- `DEFAULT_CAPABILITIES`, `createCapabilities`: nothing is qualified by default, and reports are unsupported. Search and
+  resolve are qualified separately on each network: `networks: { testnet: { search: true } }` turns on that one operation
+  there and nothing else. `true` for a network means both. Capabilities state each one under
+  `networks.<network>.operations`; `enabled` means at least one. An operation that is off returns `denied` /
+  `operation_disabled`, or `network_disabled` when its whole network is off, and sends nothing.
 - `createExplorerDatasetClient({ transport: { send }, clock: { now }, networks, deadlineMs })`:
   - `search(input, signal?)`: one `GET /v1/datasets?network=N&q=Q&visibility=public&limit=L` page. Exact refs,
     inert bounded title, locally built `https://veraanchor.com/datasets/{key}?network=N` link and

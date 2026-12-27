@@ -189,8 +189,8 @@ test("pure construction rejects another identity, malformed facts and unresolved
 
 test("both networks and every operation remain unqualified", () => {
   assert.deepEqual(DEFAULT_CAPABILITIES.networks, {
-    testnet: { enabled: false, reasonCode: "not_qualified" }, mainnet: { enabled: false, reasonCode: "not_qualified" },
+    testnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
+    mainnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
   });
-  assert.deepEqual(DEFAULT_CAPABILITIES.operations.resolve, { supported: false, reasonCode: "not_qualified" });
   assert.deepEqual(DEFAULT_CAPABILITIES.operations.observe, { supported: false, reasonCode: "not_implemented" });
 });

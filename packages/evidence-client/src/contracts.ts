@@ -206,20 +206,31 @@ export interface ClientOutcome {
 
 // ---- Capabilities ----
 
-export const CAPABILITIES_SCHEMA_VERSION = "va.evidence-client.capabilities.v0";
+export const CAPABILITIES_SCHEMA_VERSION = "va.evidence-client.capabilities.v1";
 export const CLIENT_NAME = "@veraanchor/evidence-client";
 export const CLIENT_VERSION = "0.0.0";
 export const OPERATIONS = Object.freeze(["search", "resolve", "observe", "report"] as const);
 export type Operation = (typeof OPERATIONS)[number];
+// The implemented operations. Each is qualified by itself, for one network at a time.
+export const NETWORK_OPERATIONS = Object.freeze(["search", "resolve"] as const);
+export type NetworkOperation = (typeof NETWORK_OPERATIONS)[number];
 
-export interface NetworkCapability {
-  readonly enabled: boolean;
+export interface NetworkOperationCapability {
+  readonly supported: boolean;
   readonly reasonCode: "not_qualified" | null;
 }
 
+// `enabled` is true exactly when at least one operation is supported on this network.
+export interface NetworkCapability {
+  readonly enabled: boolean;
+  readonly reasonCode: "not_qualified" | null;
+  readonly operations: { readonly [K in NetworkOperation]: NetworkOperationCapability };
+}
+
+// Operations that do not exist on any network.
 export interface OperationCapability {
   readonly supported: false;
-  readonly reasonCode: "not_qualified" | "not_implemented";
+  readonly reasonCode: "not_implemented";
 }
 
 export interface Capabilities {
@@ -228,7 +239,7 @@ export interface Capabilities {
   readonly verifier: null;
   readonly types: readonly EvidenceType[];
   readonly networks: { readonly testnet: NetworkCapability; readonly mainnet: NetworkCapability };
-  readonly operations: { readonly [K in Operation]: OperationCapability };
+  readonly operations: { readonly [K in Exclude<Operation, NetworkOperation>]: OperationCapability };
   readonly reports: { readonly supported: false; readonly reasonCode: "report_unavailable"; readonly missing: readonly MissingRequirement[] };
   readonly limits: {
     readonly searchLimitMin: number;

@@ -5,7 +5,7 @@
 import type { JsonSchema, Network, Remedy, ServerStatus, ToolName } from "./schemas.ts";
 import {
   CAPABILITIES_VERSION, conforms, deepFreeze, LIMITS, OUTPUT_SCHEMAS, REPORT_MISSING, RESULT_SCHEMA_VERSION, SERVER_STATUSES,
-  TOOL_STATES, TRANSPORT_FAILURES, utf8Bytes, VERIFY_MISSING,
+  toolStates, TRANSPORT_FAILURES, utf8Bytes, VERIFY_MISSING,
 } from "./schemas.ts";
 
 export interface Outcome {
@@ -161,15 +161,20 @@ export function projectClientOutcome(raw: unknown): Outcome | null {
   }
 }
 
-function networkCapability(o: unknown): Record<string, unknown> {
-  return { enabled: scalar(o, "enabled"), reasonCode: scalar(o, "reasonCode") };
-}
-function operationCapability(o: unknown): Record<string, unknown> {
+function operationCapability(o: unknown): { supported: unknown; reasonCode: unknown } {
   return { supported: scalar(o, "supported"), reasonCode: scalar(o, "reasonCode") };
+}
+function networkCapability(o: unknown) {
+  const ops = member(o, "operations");
+  return {
+    enabled: scalar(o, "enabled"), reasonCode: scalar(o, "reasonCode"),
+    operations: { search: operationCapability(member(ops, "search")), resolve: operationCapability(member(ops, "resolve")) },
+  };
 }
 
 // The capabilities outcome (S:84, R:54): injected build identity, the client's own Capabilities in its construction
-// order, tool states in list order and the closed limits object. Null when the client value has another shape.
+// order, tool states in list order, derived from those capabilities, and the closed limits object. Null when the client
+// value has another shape.
 export function projectCapabilities(identity: unknown, rawClient: unknown): Outcome | null {
   try {
     const c = member(rawClient, "client");
@@ -177,6 +182,10 @@ export function projectCapabilities(identity: unknown, rawClient: unknown): Outc
     const ops = member(rawClient, "operations");
     const r = member(rawClient, "reports");
     const l = member(rawClient, "limits");
+    const networks = { testnet: networkCapability(member(n, "testnet")), mainnet: networkCapability(member(n, "mainnet")) };
+    const anywhere = (op: "search" | "resolve"): boolean => (
+      networks.testnet.operations[op].supported === true || networks.mainnet.operations[op].supported === true
+    );
     return {
       kind: "capabilities",
       capabilitiesVersion: CAPABILITIES_VERSION,
@@ -186,11 +195,8 @@ export function projectCapabilities(identity: unknown, rawClient: unknown): Outc
         client: { name: scalar(c, "name"), version: scalar(c, "version") },
         verifier: scalar(rawClient, "verifier"),
         types: strings(rawClient, "types", 4),
-        networks: { testnet: networkCapability(member(n, "testnet")), mainnet: networkCapability(member(n, "mainnet")) },
-        operations: {
-          search: operationCapability(member(ops, "search")), resolve: operationCapability(member(ops, "resolve")),
-          observe: operationCapability(member(ops, "observe")), report: operationCapability(member(ops, "report")),
-        },
+        networks,
+        operations: { observe: operationCapability(member(ops, "observe")), report: operationCapability(member(ops, "report")) },
         reports: { supported: scalar(r, "supported"), reasonCode: scalar(r, "reasonCode"), missing: strings(r, "missing", 8) },
         limits: {
           searchLimitMin: scalar(l, "searchLimitMin"), searchLimitMax: scalar(l, "searchLimitMax"),
@@ -198,7 +204,7 @@ export function projectCapabilities(identity: unknown, rawClient: unknown): Outc
           datasetKeyMaxUnits: scalar(l, "datasetKeyMaxUnits"),
         },
       },
-      tools: TOOL_STATES.map((t) => ({ name: t.name, state: t.state })),
+      tools: toolStates(anywhere("search"), anywhere("resolve")).map((t) => ({ name: t.name, state: t.state })),
       limits: { ...LIMITS },
     };
   } catch {

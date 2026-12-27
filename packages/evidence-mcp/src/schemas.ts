@@ -6,8 +6,8 @@
 export const PACKAGE_NAME = "@veraanchor/evidence-mcp";
 export const SERVER_NAME = "vera-evidence-mcp";
 export const RESULT_SCHEMA_VERSION = "va.evidence-mcp.result.v1";
-export const CAPABILITIES_VERSION = "va.evidence-mcp.capabilities.v1";
-// The pinned Evidence Client version the v1 capabilities are bound to (client contracts.ts CLIENT_VERSION). The
+export const CAPABILITIES_VERSION = "va.evidence-mcp.capabilities.v2";
+// The pinned Evidence Client version the v2 capabilities are bound to (client contracts.ts CLIENT_VERSION). The
 // nested client identity is this literal and nothing else: injected metadata is never free text in an output.
 export const CLIENT_VERSION = "0.0.0";
 
@@ -32,16 +32,22 @@ export const TOOL_NAMES = Object.freeze([
 ] as const);
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-// v1 capability metadata only. `not_qualified` is never a call outcome (R:60).
-export const TOOL_STATES = deepFreeze([
+export interface ToolState {
+  readonly name: ToolName;
+  readonly state: "available" | "not_qualified" | "unsupported";
+}
+
+// Capability metadata only. A read tool is `available` once its operation is qualified on at least one network; which
+// one is under `client.networks`. `not_qualified` is never a call outcome (R:60).
+export const toolStates = (search: boolean, resolve: boolean): readonly ToolState[] => deepFreeze([
   { name: "vera.get_capabilities", state: "available" },
-  { name: "vera.search_public_evidence", state: "not_qualified" },
-  { name: "vera.resolve_public_evidence", state: "not_qualified" },
+  { name: "vera.search_public_evidence", state: search ? "available" : "not_qualified" },
+  { name: "vera.resolve_public_evidence", state: resolve ? "available" : "not_qualified" },
   { name: "vera.verify_public_evidence", state: "unsupported" },
   { name: "vera.build_verification_report", state: "unsupported" },
-] as const);
+]);
 
-// Closed v1 `limits` object, in wire order (R:62-65).
+// Closed `limits` object, in wire order (R:62-65).
 export const LIMITS = deepFreeze({
   inboundBytes: 16384,
   rawQueryMaxUnits: 512,
@@ -269,24 +275,27 @@ const serverBranches = (statuses: readonly ServerStatus[]): JsonSchema[] => [tru
 const LOCAL_SERVER = serverBranches(["busy", "response_too_large", "internal_error"]);
 const READ_SERVER = serverBranches(["busy", "rate_limited", "response_too_large", "internal_error"]);
 
+const NETWORK_OPERATION = (on: boolean): JsonSchema => obj({ supported: lit(on), reasonCode: lit(on ? null : "not_qualified") });
+// Enabled exactly when at least one of the two operations is qualified there.
 const NETWORK_CAPABILITY = {
-  oneOf: [
-    obj({ enabled: lit(false), reasonCode: lit("not_qualified") }),
-    obj({ enabled: lit(true), reasonCode: lit(null) }),
-  ],
+  oneOf: [[false, false], [true, false], [false, true], [true, true]].map(([search, resolve]) => {
+    const on = search === true || resolve === true;
+    return obj({
+      enabled: lit(on), reasonCode: lit(on ? null : "not_qualified"),
+      operations: obj({ search: NETWORK_OPERATION(search === true), resolve: NETWORK_OPERATION(resolve === true) }),
+    });
+  }),
 };
-const OPERATION_CAPABILITY = obj({ supported: lit(false), reasonCode: oneOfValues(["not_qualified", "not_implemented"]) });
+const OPERATION_CAPABILITY = obj({ supported: lit(false), reasonCode: lit("not_implemented") });
 
 // The client's own Capabilities value in its construction order, nested unchanged under `client` (R:54,62).
 const CLIENT_CAPABILITIES = obj({
-  schemaVersion: lit("va.evidence-client.capabilities.v0"),
+  schemaVersion: lit("va.evidence-client.capabilities.v1"),
   client: obj({ name: lit("@veraanchor/evidence-client"), version: lit(CLIENT_VERSION) }),
   verifier: lit(null),
   types: lit(["dataset"]),
   networks: obj({ testnet: NETWORK_CAPABILITY, mainnet: NETWORK_CAPABILITY }),
-  operations: obj({
-    search: OPERATION_CAPABILITY, resolve: OPERATION_CAPABILITY, observe: OPERATION_CAPABILITY, report: OPERATION_CAPABILITY,
-  }),
+  operations: obj({ observe: OPERATION_CAPABILITY, report: OPERATION_CAPABILITY }),
   reports: obj({ supported: lit(false), reasonCode: lit("report_unavailable"), missing: lit([...REPORT_MISSING]) }),
   limits: obj({
     searchLimitMin: lit(1), searchLimitMax: lit(20), searchLimitDefault: lit(10), queryMaxUnits: lit(128), datasetKeyMaxUnits: lit(256),
@@ -300,7 +309,7 @@ const CAPABILITIES = obj({
   capabilitiesVersion: lit(CAPABILITIES_VERSION),
   server: obj({ name: lit(SERVER_NAME), version: { type: "string", maxLength: 64, pattern: SERVER_VERSION_PATTERN } }),
   client: CLIENT_CAPABILITIES,
-  tools: lit(TOOL_STATES),
+  tools: oneOfValues([toolStates(false, false), toolStates(true, false), toolStates(false, true), toolStates(true, true)]),
   limits: lit(LIMITS),
 });
 

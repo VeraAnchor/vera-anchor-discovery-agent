@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // The vera-evidence-mcp executable. It takes no arguments and serves MCP on stdin and stdout. This is the only module
-// that touches the process, its streams, the clock or a timer, and nothing in the package entry imports it.
+// that touches the process, its streams, the clock, a timer or Node's network modules, and nothing in the package entry
+// imports it. What the network modules are asked to do is decided in transportNode.ts.
+import type { Agent as HttpsAgent } from "node:https";
 import { createLifecycle, startupRefusal } from "./lifecycle.ts";
 
 const life = createLifecycle({
@@ -25,8 +27,12 @@ if (refusal !== null) {
 } else {
   try {
     // Loaded here, not above: a dependency that is missing or fails to load then ends in a fixed code, not in Node's
-    // report with its paths, and the checks above come first.
+    // report with its paths, and the checks above come first. That holds for Node's own network modules too: loading
+    // them reads the file NODE_EXTRA_CA_CERTS names, and prints its path when it cannot.
     const { start } = await import("./serve.ts");
+    const { Resolver } = await import("node:dns/promises");
+    const { Agent, request } = await import("node:https");
+    const { rootCertificates } = await import("node:tls");
     if (!life.ending()) {
       start({
         stdin: process.stdin,
@@ -35,6 +41,12 @@ if (refusal !== null) {
           now: () => performance.now(),
           set: (fn, ms) => setTimeout(fn, ms),
           clear: (timer) => { clearTimeout(timer as NodeJS.Timeout); },
+        },
+        net: {
+          resolver: () => new Resolver(),
+          agent: (options) => new Agent(options),
+          request: (options, onResponse) => request({ ...options, agent: options.agent as HttpsAgent }, onResponse),
+          rootCertificates: () => rootCertificates,
         },
         utcNow: () => new Date().toISOString(),
       }, life);

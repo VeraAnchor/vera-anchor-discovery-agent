@@ -14,7 +14,7 @@ import { SYSTEM_SCHEDULER } from "./deadline.ts";
 import { deepFreeze, fail, hasHostileControl, isError, isWellFormedUtf16, pass, readClosed } from "./internal.ts";
 import { tokenInteger } from "./json.ts";
 import { requiredMirrorSkip } from "./observation.ts";
-import { admitNetwork, clientOutcome, staleReference } from "./outcomes.ts";
+import { admitOperation, clientOutcome, staleReference } from "./outcomes.ts";
 import type { PublicationGroup } from "./publication.ts";
 import { readPublicationGroup, selectPublication } from "./publication.ts";
 import { createPublicationObservation, incompletePublicationReason } from "./publication-observation.ts";
@@ -394,7 +394,8 @@ function gateFailure(g: Exclude<GateResult, { kind: "body" }>): Cancelled | Tran
 }
 
 // Options: { transport: { send }, clock: { now }, networks?: { testnet?, mainnet? }, deadlineMs? }. Closed; networks
-// default off. deadlineMs is a whole number within EXPLORER_DEADLINE_MS and bounds every operation.
+// default off, and each may name its operations (capabilities.ts). deadlineMs is a whole number within
+// EXPLORER_DEADLINE_MS and bounds every operation.
 export function createExplorerDatasetClient(options: unknown): Validated<ExplorerDatasetClient> {
   return createScheduledClient(options, SYSTEM_SCHEDULER);
 }
@@ -424,7 +425,7 @@ export function createScheduledClient(options: unknown, scheduler: Scheduler): V
     const parsed = parseSearchInput(input);
     if (!parsed.ok) return invalidInput(parsed.error);
     const { network, q, limit } = parsed.value;
-    const denied = admitNetwork(capabilities, network);
+    const denied = admitOperation(capabilities, network, "search");
     if (denied) return denied;
     const outcome = await withSignal(signal, async (ctl) => {
       const g = await dispatch(sendFn, "search", network, searchUrl(network, q, limit), ctl, deadline);
@@ -447,7 +448,7 @@ export function createScheduledClient(options: unknown, scheduler: Scheduler): V
     const parsed = parseDatasetRef(input);
     if (!parsed.ok) return invalidInput(parsed.error);
     const ref = parsed.value;
-    const denied = admitNetwork(capabilities, ref.network);
+    const denied = admitOperation(capabilities, ref.network, "resolve");
     if (denied) return denied;
     const outcome = await withSignal<T | Failure>(signal, async (ctl) => {
       const g = await dispatch(sendFn, "detail", ref.network, detailUrl(ref.network, ref.datasetKey), ctl, deadline);

@@ -1,18 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  admitNetwork, clientOutcome, createCapabilities, DEFAULT_CAPABILITIES, reportUnavailable, staleReference,
+  admitNetwork, admitOperation, clientOutcome, createExplorerDatasetClient, createCapabilities, DEFAULT_CAPABILITIES, reportUnavailable, staleReference,
 } from "../src/index.ts";
 import { isDeepFrozen } from "./fixtures.ts";
 
 test("default capabilities: networks disabled, operations and reports unsupported, frozen", () => {
   const c = DEFAULT_CAPABILITIES;
   assert.deepEqual(c.networks, {
-    testnet: { enabled: false, reasonCode: "not_qualified" },
-    mainnet: { enabled: false, reasonCode: "not_qualified" },
+    testnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
+    mainnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
   });
   assert.deepEqual(c.operations, {
-    search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" },
     observe: { supported: false, reasonCode: "not_implemented" }, report: { supported: false, reasonCode: "not_implemented" },
   });
   assert.deepEqual(c.reports, { supported: false, reasonCode: "report_unavailable", missing: ["native_observation_report_profile"] });
@@ -36,7 +35,58 @@ test("disabled networks deny; explicit enablement admits only that network", () 
   assert.ok(isDeepFrozen(r));
 });
 
+test("operations are qualified one by one: neither the other operation nor the other network follows", () => {
+  const reason = (caps: typeof DEFAULT_CAPABILITIES, n: unknown, op: unknown) => admitOperation(caps, n, op)?.reasonCode ?? null;
+  const r = createCapabilities({ networks: { testnet: { search: true } } });
+  assert.ok(r.ok);
+  assert.deepEqual(r.value.networks, {
+    testnet: { enabled: true, reasonCode: null, operations: { search: { supported: true, reasonCode: null }, resolve: { supported: false, reasonCode: "not_qualified" } } },
+    mainnet: DEFAULT_CAPABILITIES.networks.mainnet,
+  });
+  assert.deepEqual(r.value.operations, DEFAULT_CAPABILITIES.operations);
+  assert.deepEqual([reason(r.value, "testnet", "search"), reason(r.value, "testnet", "resolve")], [null, "operation_disabled"]);
+  assert.deepEqual([reason(r.value, "mainnet", "search"), reason(r.value, "mainnet", "resolve")], ["network_disabled", "network_disabled"]);
+  // Operations that do not exist, and names that only look like members, are never admitted.
+  for (const op of ["observe", "report", "toString", "SEARCH", undefined, null, 1]) assert.equal(reason(r.value, "testnet", op), "operation_disabled");
+  assert.equal(reason(r.value, "toString", "search"), "network_disabled");
+  const both = createCapabilities({ networks: { mainnet: true, testnet: { search: false, resolve: false } } });
+  assert.ok(both.ok);
+  assert.deepEqual(both.value.networks.testnet, DEFAULT_CAPABILITIES.networks.testnet);
+  assert.deepEqual([reason(both.value, "mainnet", "search"), reason(both.value, "mainnet", "resolve"), reason(both.value, "testnet", "search")], [null, null, "network_disabled"]);
+  assert.ok(isDeepFrozen(r) && isDeepFrozen(both));
+});
+
+test("the client sends nothing for an operation that is not qualified on that network", async () => {
+  const sent: string[] = [];
+  const send = async (req: { operation: string; network: string }) => { sent.push(`${req.network} ${req.operation}`); return { kind: "failure", failure: "connection_failed" }; };
+  const q = { type: "dataset", network: "testnet", q: "demo" };
+  const ref = { type: "dataset", network: "testnet", datasetKey: "demo", datasetVersionId: "1a111111-2222-4333-8444-55555555555f" };
+  for (const [networks, search, resolve] of [
+    [{ testnet: { search: true } }, null, "operation_disabled"], [{ testnet: { resolve: true } }, "operation_disabled", null],
+    [{ mainnet: true }, "network_disabled", "network_disabled"], [{}, "network_disabled", "network_disabled"],
+  ] as const) {
+    const made = createExplorerDatasetClient({ transport: { send }, clock: { now: () => "2026-12-21T00:00:00.000Z" }, networks });
+    assert.ok(made.ok);
+    sent.length = 0;
+    for (const [reason, op, call] of [
+      [search, "search", () => made.value.search(q)], [resolve, "detail", () => made.value.resolve(ref)], [resolve, "detail", () => made.value.resolvePublication(ref)],
+    ] as const) {
+      const before = sent.length;
+      const o = await call();
+      if (reason === null) assert.deepEqual([o.kind, sent.slice(before)], ["transport", [`testnet ${op}`]]);
+      else assert.deepEqual([o, sent.length], [clientOutcome("denied", reason), before]);
+    }
+  }
+});
+
 test("capability options are closed and not coerced; reports cannot be enabled", () => {
+  const bad = (testnet: unknown, code: string, field: string) => assert.deepEqual(createCapabilities({ networks: { testnet } }), { ok: false, error: { code, field } });
+  bad({ search: 1 }, "wrong_type", "networks.testnet.search");
+  bad({ search: true, resolve: "true" }, "wrong_type", "networks.testnet.resolve");
+  bad({ observe: true }, "unknown_field", "networks.testnet");
+  bad({ get search() { return true; } }, "input_unreadable", "networks.testnet");
+  bad(null, "wrong_type", "networks.testnet");
+  bad([true, true], "input_not_object", "networks.testnet");
   assert.ok(createCapabilities({}).ok);
   assert.deepEqual(createCapabilities({ networks: { testnet: "true" } }), { ok: false, error: { code: "wrong_type", field: "networks.testnet" } });
   assert.deepEqual(createCapabilities({ networks: { testnet: 1 } }), { ok: false, error: { code: "wrong_type", field: "networks.testnet" } });

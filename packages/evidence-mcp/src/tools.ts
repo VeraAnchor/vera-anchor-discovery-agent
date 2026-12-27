@@ -215,10 +215,10 @@ export function createCore(deps: CoreDeps): CoreConstruction {
   return createGatedCore(deps, QUALIFIED);
 }
 
-// The flags parameter is a test boundary for simulated qualification. Production code calls createCore only.
+// The flags parameter is a test boundary for simulated qualification. Production passes QUALIFIED only (serve.ts).
 export function createGatedCore(deps: CoreDeps, flags: QualificationFlags): CoreConstruction {
   let capabilities: Outcome;
-  let enabled: { testnet: unknown; mainnet: unknown };
+  let advertised: { readonly [N in Network]: { readonly operations: { readonly [K in "search" | "resolve"]: { readonly supported: unknown } } } };
   let gate: QualificationFlags;
   try {
     if (typeof deps.client.search !== "function" || typeof deps.client.resolvePublication !== "function") throw new TypeError();
@@ -241,14 +241,16 @@ export function createGatedCore(deps: CoreDeps, flags: QualificationFlags): Core
     const projected = projectCapabilities({ name, version }, deps.client.capabilities);
     if (projected === null) return { ok: false, reason: "capabilities_invalid" };
     capabilities = projected;
-    const networks = (capabilities.client as { networks: { testnet: { enabled: unknown }; mainnet: { enabled: unknown } } }).networks;
-    enabled = { testnet: networks.testnet.enabled, mainnet: networks.mainnet.enabled };
+    advertised = (capabilities.client as { networks: typeof advertised }).networks;
   } catch {
     return { ok: false, reason: "deps_invalid" };
   }
-  // The client's enabled flag must equal the OR of the two qualification flags for that network (R:61).
+  // What the client advertises must equal the gate for each operation on each network, so that nothing is advertised
+  // that a call would be refused for, or the reverse. `enabled` follows from the two (closed schema, R:61).
   for (const n of NETWORKS) {
-    if (enabled[n] !== (gate[n].search || gate[n].resolve)) return { ok: false, reason: "capabilities_mismatch" };
+    for (const op of ["search", "resolve"] as const) {
+      if (advertised[n].operations[op].supported !== gate[n][op]) return { ok: false, reason: "capabilities_mismatch" };
+    }
   }
   // Built and validated once: the same bytes for the life of the process.
   const capabilitiesResult = buildResult("vera.get_capabilities", UNBOUND, capabilities);

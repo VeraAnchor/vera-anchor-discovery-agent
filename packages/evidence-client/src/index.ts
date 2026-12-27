@@ -2,7 +2,7 @@
 // capability is the deadline timer (deadline.ts), held only while a transport call is pending.
 export * from "./contracts.ts";
 export { datasetKeyError, parseDatasetRef, parseSearchInput, sameDatasetRef, versionIdError } from "./validate.ts";
-export { admitNetwork, clientOutcome, isClientReason, reportUnavailable, staleReference } from "./outcomes.ts";
+export { admitNetwork, admitOperation, clientOutcome, isClientReason, reportUnavailable, staleReference } from "./outcomes.ts";
 export {
   createPublicationObservationSnapshot, deriveCheckedClaims, normalizeTransactionId, requiredMirrorSkip,
 } from "./observation.ts";

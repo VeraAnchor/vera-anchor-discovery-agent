@@ -636,7 +636,8 @@ test("deadline_exceeded is the only added failure and qualifies no network", () 
   assert.ok(made.ok);
   for (const caps of [api.DEFAULT_CAPABILITIES, made.value.capabilities]) {
     assert.deepEqual(caps.networks, {
-      testnet: { enabled: false, reasonCode: "not_qualified" }, mainnet: { enabled: false, reasonCode: "not_qualified" },
+      testnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
+      mainnet: { enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } } },
     });
   }
 });

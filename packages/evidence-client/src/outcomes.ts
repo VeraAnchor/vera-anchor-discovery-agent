@@ -1,6 +1,8 @@
 // Client-level outcomes. These are client gates, never SDK results, and carry no evidence facts.
-import type { Capabilities, ClientOutcome, ClientOutcomeStatus, ClientReasonCode, MissingRequirement, Network } from "./contracts.ts";
-import { CLIENT_OUTCOME_REASONS, MISSING_REQUIREMENTS, NETWORKS } from "./contracts.ts";
+import type {
+  Capabilities, ClientOutcome, ClientOutcomeStatus, ClientReasonCode, MissingRequirement, Network, NetworkOperation,
+} from "./contracts.ts";
+import { CLIENT_OUTCOME_REASONS, MISSING_REQUIREMENTS, NETWORK_OPERATIONS, NETWORKS } from "./contracts.ts";
 import { deepFreeze } from "./internal.ts";
 
 export function isClientReason(status: ClientOutcomeStatus, reasonCode: string): reasonCode is ClientReasonCode {
@@ -42,4 +44,13 @@ export function admitNetwork(capabilities: Capabilities, network: unknown): Clie
   }
   const entry = capabilities.networks[network as Network];
   return entry.enabled === true ? null : clientOutcome("denied", "network_disabled");
+}
+
+// Null when this one operation is qualified on this network. The network comes first, then the operation.
+export function admitOperation(capabilities: Capabilities, network: unknown, operation: unknown): ClientOutcome | null {
+  const denied = admitNetwork(capabilities, network);
+  if (denied) return denied;
+  const on = typeof operation === "string" && (NETWORK_OPERATIONS as readonly string[]).includes(operation)
+    && capabilities.networks[network as Network].operations[operation as NetworkOperation].supported === true;
+  return on ? null : clientOutcome("denied", "operation_disabled");
 }

@@ -63,11 +63,13 @@ continues, and the SDK's text is never shown.
   frame guards, bounded output with backpressure and a stall cutoff. See "Stdio transport" below.
 - An internal MCP SDK adapter (`src/sdkServer.ts`, not exported): the core served through
   `@modelcontextprotocol/server` over that transport. See "MCP SDK adapter" below.
-- The executable `vera-evidence-mcp`: `src/cli.ts` (process and start-up checks), `src/lifecycle.ts` (signals, exit codes,
-  shutdown grace) and `src/serve.ts` (production composition). None is exported.
+- An internal Explorer transport (`src/transportNode.ts` and `src/address.ts`, not exported): one bounded HTTPS GET to the
+  fixed Explorer origin. See "Explorer transport" below.
+- The executable `vera-evidence-mcp`: `src/cli.ts` (process, start-up checks and Node's network modules),
+  `src/lifecycle.ts` (signals, exit codes, shutdown grace) and `src/serve.ts` (production composition). None is exported.
 
 The core takes the Evidence Client, its two parsers, the build identity and the scheduler through structural interfaces.
-Only `src/serve.ts` imports the client. Importing the entry starts nothing: no timer, I/O or output, and no server.
+Only `src/serve.ts` and `src/transportNode.ts` import the client. Importing the entry starts nothing: no timer, I/O or output, and no server.
 
 There are two runtime dependencies, both pinned exactly: `@veraanchor/evidence-client` 0.0.0 from this repository, which has
 none of its own, and `@modelcontextprotocol/server` 2.6.0. The latter brings `@modelcontextprotocol/core` 2.6.0, `zod`
@@ -86,10 +88,40 @@ no exporter and sends nothing anywhere.
 | Stdio transport (internal module) | implemented, tested offline and over real pipes |
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
-| Node transport for Explorer reads | not implemented. The executable gives the client a transport that refuses every request |
+| Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Never yet used against Explorer; no operation is qualified |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
+
+## Explorer transport (internal)
+
+`createExplorerHttpTransport({ net, scheduler, onRetryAfter })` gives the Evidence Client its `send`. `net` is Node's DNS, HTTPS
+and TLS, passed in by `src/cli.ts`; nothing in it is touched before a qualified read is dispatched.
+
+- **Request:** only the two public reads, exactly as the client builds them, to `https://explorer.veraanchor.com` on port
+  443. Anything else is refused before a lookup. The headers are fixed: `Host`, `Accept`, `Accept-Encoding: identity`,
+  `Cache-Control: no-cache`, `User-Agent: vera-evidence-mcp`, and Node's `Connection: close`. No cookies or credentials.
+- **Address:** A and AAAA records are looked up for each request. One address that is not public refuses the whole answer. The
+  connection can use only the checked addresses.
+- **TLS:** version 1.2 or later, Node's bundled roots, the fixed name. System roots, proxies and proxy variables are not used,
+  so the server cannot read through an inspecting or mandatory proxy.
+- **Reply:** redirects are not followed and error bodies are not read. A body is cut off above 524,288 bytes. A content
+  coding other than identity is refused, and so is a shared copy whose `Age` is unreadable or has reached the lower of its
+  `max-age` and 30 seconds (search) or 60 seconds (resolve).
+- **Time:** at most 3,000 ms from lookup to last byte. The end of that time, or a cancellation, stops the lookup, closes the
+  socket and settles at once. Every request has its own connection. Nothing is retried or cached.
+- **`Retry-After`:** after a 429 no read is sent for 60 seconds, or longer if Explorer names more whole seconds.
+
+`test/live/explorer.ts` checks the real executable against the public Explorer. It is run by hand, sends at most one request
+per run, and is part of neither `npm test` nor the package:
+
+```
+node test/live/explorer.ts testnet search demo
+node test/live/explorer.ts testnet resolve <datasetKey> <datasetVersionId>
+```
+
+It qualifies the one named operation in its own child process only. It needs a direct connection to the internet, and the
+packages installed as for the tests.
 
 ## Stdio transport (internal)
 
@@ -168,6 +200,12 @@ Known limits, both inherited from the transport's backpressure:
 
 - **Networks:** testnet and mainnet are both `not_qualified`. Search and resolve return `denied` / `network_disabled`
   without calling the client. The flags are constants in the source; no argument, variable or file changes them.
+- **Operations:** search and resolve are qualified separately on each network, and a call for one that is off sends
+  nothing. `vera.get_capabilities` states each one under `client.networks.<network>.operations`. A tool's `state` there is
+  `available` once its operation is qualified on at least one network. The server does not start if the client and the
+  gate disagree on any of the four.
+- **Resolve is blocked upstream:** Explorer's Dataset detail does not state `is_disabled`. Until it does, resolve would
+  answer `unavailable` / `enabled_state_unavailable`. The value is never assumed.
 - **Verification and reports:** unsupported. Both tools validate the reference, then return an explicit `unsupported`
   outcome and perform no check.
 

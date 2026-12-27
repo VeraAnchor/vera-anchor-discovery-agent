@@ -99,7 +99,9 @@ test("serving", parallel, async (t) => {
       const caps = outcome(byId(e.frames, 2));
       const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string };
       assert.deepEqual(caps.server, { name: "vera-evidence-mcp", version: pkg.version });
-      assert.deepEqual([caps.client.networks.testnet, caps.client.networks.mainnet], Array(2).fill({ enabled: false, reasonCode: "not_qualified" }));
+      assert.deepEqual([caps.client.networks.testnet, caps.client.networks.mainnet], Array(2).fill({
+        enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } },
+      }));
       for (const id of [3, 4]) assert.deepEqual(outcome(byId(e.frames, id)), { kind: "client", status: "denied", reasonCode: "network_disabled", missing: [] });
       assert.equal(outcome(byId(e.frames, 5)).reasonCode, "operation_unsupported");
       assert.equal(outcome(byId(e.frames, 6)).reasonCode, "report_unavailable");
@@ -172,6 +174,7 @@ test("start-up", parallel, async (t) => {
   await Promise.all([
     ...[["--help"], ["--qualify=testnet"], [""]].map((args) => t.test(`argument ${JSON.stringify(args[0])} is refused, exit 2`, () => refused({ args }, "arguments_unsupported\n"))),
     ...REFUSED_ENVIRONMENT.map((name) => t.test(`${name} is refused by presence, its value never shown, exit 2`, () => refused({ env: { [name]: name === "NODE_USE_ENV_PROXY" ? "0" : "" } }, "environment_refused\n"))),
+    t.test("a certificate file named in the environment is not even looked for before the refusal", () => refused({ env: { NODE_EXTRA_CA_CERTS: "/SECRET/ca.crt" } }, "environment_refused\n")),
     t.test("a module that cannot be loaded: a fixed code without its path, exit 2", () => refused({ sim: "missing" }, "startup_failed\n")),
     t.test("a composition that throws: a fixed code without its text, exit 2", () => refused({ sim: "throws" }, "startup_failed\n")),
     t.test("a signal while modules are still loading ends with 0", async () => {
@@ -283,7 +286,9 @@ test("production composition: identity pinned to the manifest, both networks off
   assert.deepEqual(Object.keys(pkg.bin), [SERVER_IDENTITY.name]);
   // The clock and the timers fault: a release-flag call needs neither the client's receipt clock nor a timer.
   const fault = (): never => { throw new Error("not expected"); };
-  const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault });
+  // So do Node's network parts: nothing is looked up or connected.
+  const net = { resolver: fault, agent: fault, request: fault, rootCertificates: fault };
+  const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault, net });
   assert.ok(made.ok);
   for (const network of ["testnet", "mainnet"]) {
     for (const [tool, args] of [[SEARCH, { ...query, network }], [RESOLVE, { ...ref, network }]] as const) {

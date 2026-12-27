@@ -56,7 +56,7 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts"]);
+  assert.deepEqual(files, ["address.ts", "admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts", "transportNode.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
@@ -64,23 +64,32 @@ test("source imports only its own modules and names no ambient capability", () =
   // The exceptions, each counted and set aside in its one file; every other rule still applies there.
   // - The SDK adapter imports the pinned SDK's main entry, once for values and once for types.
   // - The executable's composition imports the SDK's stdio entry and the Evidence Client, once each.
-  // - The executable alone uses the process, timers and clocks, and loads the composition by one dynamic import.
+  // - The Explorer transport imports the Evidence Client's request rules, once for values and once for types.
+  // - The executable alone uses the process, timers and clocks, and loads the composition and Node's DNS, HTTPS and TLS
+  //   modules by one dynamic import each, after its start-up checks.
   const SDK_IMPORT = 'from "@modelcontextprotocol/server";';
-  const SERVE_IMPORTS = ['from "@modelcontextprotocol/server/stdio";', 'from "@veraanchor/evidence-client";'];
-  const CLI_LOAD = 'await import("./serve.ts")';
+  const SERVE_IMPORTS: [string, Record<string, number>][] = [
+    ['from "@modelcontextprotocol/server/stdio";', { "serve.ts": 1 }], ['from "@veraanchor/evidence-client";', { "serve.ts": 1, "transportNode.ts": 2 }],
+  ];
+  const CLI_TYPES = 'import type { Agent as HttpsAgent } from "node:https";';
+  const CLI_LOADS = ['await import("./serve.ts")', 'await import("node:dns/promises")', 'await import("node:https")', 'await import("node:tls")'];
   const cliMay = [/\bprocess\b/, /\bsetTimeout\b/, /\bDate\b/, /\bperformance\b/].map(String);
   for (const f of files) {
     let source = readFileSync(dir + f, "utf8").replace(/^\s*\/\/.*$/gm, "");
     const sdkImports = source.split(SDK_IMPORT).length - 1;
     assert.equal(sdkImports, f === "sdkServer.ts" ? 2 : 0, `${f} SDK imports`);
     if (f === "sdkServer.ts") source = source.replaceAll(SDK_IMPORT, 'from "./sdk";');
-    for (const spec of SERVE_IMPORTS) {
-      assert.equal(source.split(spec).length - 1, f === "serve.ts" ? 1 : 0, `${f} ${spec}`);
-      if (f === "serve.ts") source = source.replace(spec, 'from "./package";');
+    for (const [spec, allowed] of SERVE_IMPORTS) {
+      assert.equal(source.split(spec).length - 1, allowed[f] ?? 0, `${f} ${spec}`);
+      if (f in allowed) source = source.replaceAll(spec, 'from "./package";');
     }
-    assert.equal(source.split(CLI_LOAD).length - 1, f === "cli.ts" ? 1 : 0, `${f} dynamic import`);
-    if (f === "cli.ts") source = source.replace(CLI_LOAD, "");
+    for (const load of [CLI_TYPES, ...CLI_LOADS]) {
+      assert.equal(source.split(load).length - 1, f === "cli.ts" ? 1 : 0, `${f} ${load}`);
+      if (f === "cli.ts" && load !== CLI_TYPES) assert.ok(source.indexOf(load) > source.indexOf("life.refuse(refusal)"), "loaded before the checks");
+    }
+    if (f === "cli.ts") for (const load of [CLI_TYPES, ...CLI_LOADS]) source = source.replace(load, "");
     assert.equal(source.includes("@modelcontextprotocol"), false, f);
+    assert.equal(source.includes("node:"), false, f);
     for (const re of f === "cli.ts" ? forbidden.filter((x) => !cliMay.includes(String(x))) : forbidden) assert.equal(re.test(source), false, `${f} matches ${String(re)}`);
   }
 });
@@ -102,7 +111,8 @@ test("the entry's import graph is its own six modules: no SDK, adapter, transpor
   assert.equal(closure("sdkServer.ts").includes("index.ts"), false);
   // Nothing imports the executable, and what it loads before its start-up checks is free of packages.
   for (const f of readdirSync(dir)) assert.equal(f !== "cli.ts" && closure(f).includes("cli.ts"), false, f);
-  for (const f of ["sdkServer.ts", "serve.ts"]) assert.equal(closure("cli.ts").includes(f), false, f);
+  for (const f of ["sdkServer.ts", "serve.ts", "transportNode.ts"]) assert.equal(closure("cli.ts").includes(f), false, f);
+  assert.equal(closure("serve.ts").includes("transportNode.ts"), true);
 
   // At run time, in a fresh child with an empty environment: every module resolved while the entry loads. The same
   // probe on the adapter is the positive control.
@@ -126,6 +136,16 @@ test("the entry's import graph is its own six modules: no SDK, adapter, transpor
   assert.equal(entry.added, 0);
   const adapter = load("sdkServer.ts");
   assert.equal(adapter.seen.some((u) => u.includes("/node_modules/@modelcontextprotocol/server/")), true);
+});
+
+test("the live check is not a test file, is not packed and refuses to run without its exact arguments", () => {
+  // `npm test` runs test/*.test.ts, and only dist/ is packed.
+  assert.deepEqual(readdirSync(at("./live/")).sort(), ["explorer-child.ts", "explorer.ts"]);
+  for (const args of [[], ["testnet"], ["testnet", "search"], ["previewnet", "search", "demo"], ["testnet", "verify", "demo"], ["testnet", "resolve", "demo"], ["testnet", "search", "demo", "x"]]) {
+    const r = spawnSync(process.execPath, [at("./live/explorer.ts"), ...args], { env: {}, shell: false, encoding: "utf8", timeout: 30000 });
+    assert.deepEqual([r.status, r.stdout], [2, ""], args.join(" "));
+    assert.match(r.stderr, /^usage: /);
+  }
 });
 
 test("the manifest is private, ESM, dist-only, with one bin, two exactly pinned dependencies and no lifecycle scripts", () => {
