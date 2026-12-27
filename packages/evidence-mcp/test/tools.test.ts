@@ -1,5 +1,6 @@
 // Descriptors, validation gate, qualification gate and dispatch. Offline: a fake monotonic scheduler, counting fake
-// clients, and the committed client over a fake transport. Qualification is simulated only through createGatedCore.
+// clients, and the committed client over a fake transport. Production flags unless a test names others, which it can
+// only through createGatedCore.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setFlagsFromString } from "node:v8";
@@ -15,6 +16,7 @@ const V2 = "2b222222-2222-4333-8444-55555555555f";
 const FP = "a".repeat(128);
 const [CAPS, SEARCH, RESOLVE, VERIFY, REPORT] = TOOL_NAMES;
 const IDENTITY = { name: "vera-evidence-mcp", version: "0.0.0" };
+const OFF: T.QualificationFlags = { testnet: { search: false, resolve: false }, mainnet: { search: false, resolve: false } };
 const ALL_ON: T.QualificationFlags = { testnet: { search: true, resolve: true }, mainnet: { search: true, resolve: true } };
 const TESTNET_ON: T.QualificationFlags = { testnet: { search: true, resolve: true }, mainnet: { search: false, resolve: false } };
 
@@ -121,15 +123,23 @@ function make(d: T.CoreDeps, flags?: T.QualificationFlags): T.EvidenceCore {
   return r.core;
 }
 
-// Release configuration: the default client (both networks off) and the fixed production flags.
-function release() {
+// Explorer's answer for the network the request names.
+const answer = (req: C.ExplorerHttpRequest): unknown => (
+  req.operation === "search" ? page([row({ hedera_network: req.network })], req.network) : detail({ hedera_network: req.network })
+);
+
+// Release configuration: the fixed production flags, through createCore, over a client built from the same flags.
+function release(body: unknown | ((req: C.ExplorerHttpRequest) => unknown) = answer) {
   const sched = fakeScheduler();
-  const real = realClient(page(), {});
+  const real = realClient(body, T.QUALIFIED);
   const spy = counting(real.client);
   const core = make(deps(spy.port, sched));
   spy.calls.capabilities = 0;
   return { core, sched, wire: real.wire, calls: spy.calls };
 }
+
+// The default client, both networks off, and a gate that says the same.
+const disabled = () => qualified(answer, OFF);
 
 const isList = (v: unknown): v is readonly unknown[] => Array.isArray(v);
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object";
@@ -220,9 +230,9 @@ test("descriptors are deeply frozen and the listing is byte-stable", () => {
   assert.equal(JSON.stringify(release().core.tools), before);
 });
 
-test("production flags: nothing is qualified, and the flags cannot be changed", () => {
-  assert.equal(JSON.stringify(T.QUALIFIED), '{"testnet":{"search":false,"resolve":false},"mainnet":{"search":false,"resolve":false}}');
-  assert.throws(() => { (T.QUALIFIED.testnet as { search: boolean }).search = true; }, TypeError);
+test("production flags: search on both networks and nothing else, and the flags cannot be changed", () => {
+  assert.equal(JSON.stringify(T.QUALIFIED), '{"testnet":{"search":true,"resolve":false},"mainnet":{"search":true,"resolve":false}}');
+  assert.throws(() => { (T.QUALIFIED.testnet as { resolve: boolean }).resolve = true; }, TypeError);
   assert.throws(() => { (T.QUALIFIED as { mainnet: unknown }).mainnet = { search: true, resolve: true }; }, TypeError);
 });
 
@@ -247,21 +257,24 @@ test("construction fails when the client's qualified operations disagree with th
       else assert.deepEqual(r, { ok: false, reason: "capabilities_mismatch" });
     }
   }
-  assert.equal(T.createCore(deps(off)).ok, true);
+  // Production: only a client with exactly the production operations. The client's own default, all off, is not one.
+  assert.deepEqual(T.createCore(deps(off)), { ok: false, reason: "capabilities_mismatch" });
+  assert.equal(T.createCore(deps(realClient(page(), T.QUALIFIED).client)).ok, true);
+  assert.equal(T.createGatedCore(deps(off), OFF).ok, true);
 });
 
 test("construction refuses a bad identity, foreign capabilities and missing dependencies, without throwing", () => {
-  const off = realClient(page(), {}).client;
+  const real = realClient(page(), T.QUALIFIED).client;
   for (const identity of [{ name: "other", version: "0.0.0" }, { name: "vera-evidence-mcp", version: "" }, { name: "vera-evidence-mcp", version: "/home/user/build" }, { name: "vera-evidence-mcp", version: 1 }]) {
-    assert.deepEqual(T.createCore(deps(off, fakeScheduler(), { identity: identity as T.CoreDeps["identity"] })), { ok: false, reason: "identity_invalid" });
+    assert.deepEqual(T.createCore(deps(real, fakeScheduler(), { identity: identity as T.CoreDeps["identity"] })), { ok: false, reason: "identity_invalid" });
   }
-  assert.deepEqual(T.createCore(deps({ ...off, capabilities: {} })), { ok: false, reason: "capabilities_invalid" });
-  assert.deepEqual(T.createCore(deps({ ...off, capabilities: { ...C.DEFAULT_CAPABILITIES, verifier: "v1" } })), { ok: false, reason: "capabilities_invalid" });
-  assert.deepEqual(T.createCore(deps({ capabilities: C.DEFAULT_CAPABILITIES } as T.EvidenceClientPort)), { ok: false, reason: "deps_invalid" });
-  assert.deepEqual(T.createCore(deps(off, fakeScheduler(), { parseDatasetRef: undefined as unknown as T.CoreDeps["parseDatasetRef"] })), { ok: false, reason: "deps_invalid" });
-  assert.deepEqual(T.createCore(deps(off, {} as Sched)), { ok: false, reason: "deps_invalid" });
+  assert.deepEqual(T.createCore(deps({ ...real, capabilities: {} })), { ok: false, reason: "capabilities_invalid" });
+  assert.deepEqual(T.createCore(deps({ ...real, capabilities: { ...real.capabilities, verifier: "v1" } })), { ok: false, reason: "capabilities_invalid" });
+  assert.deepEqual(T.createCore(deps({ capabilities: real.capabilities } as T.EvidenceClientPort)), { ok: false, reason: "deps_invalid" });
+  assert.deepEqual(T.createCore(deps(real, fakeScheduler(), { parseDatasetRef: undefined as unknown as T.CoreDeps["parseDatasetRef"] })), { ok: false, reason: "deps_invalid" });
+  assert.deepEqual(T.createCore(deps(real, {} as Sched)), { ok: false, reason: "deps_invalid" });
   assert.deepEqual(T.createCore(undefined as unknown as T.CoreDeps), { ok: false, reason: "deps_invalid" });
-  assert.deepEqual(T.createGatedCore(deps(off), { testnet: { search: "yes" } } as unknown as T.QualificationFlags), { ok: false, reason: "deps_invalid" });
+  assert.deepEqual(T.createGatedCore(deps(real), { testnet: { search: "yes" } } as unknown as T.QualificationFlags), { ok: false, reason: "deps_invalid" });
 });
 
 test("construction and import start no timer and call no client method", () => {
@@ -320,10 +333,10 @@ test("get_capabilities: every qualification state is advertised per network and 
 });
 
 test("get_capabilities: pinned bytes, both networks not qualified, local only", async () => {
-  const r = release();
+  const r = disabled();
   const o = await run(r.core, CAPS, {});
   assert.equal(text(o), envelope(CAPS, null,
-    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v2","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v3","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
     + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
     + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
     + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
@@ -372,10 +385,10 @@ test("unknown tool, malformed name and non-object arguments are RPC -32602 with 
   assert.equal(r.core.admission.active(), 0);
 });
 
-// ---- Release state: search and resolve are disabled with zero I/O ----
+// ---- All operations off: search and resolve are disabled with zero I/O ----
 
 test("search on a not-qualified network: the one fixed outcome, on both networks, with zero client calls", async () => {
-  const r = release();
+  const r = disabled();
   for (const network of ["testnet", "mainnet"]) {
     const o = await run(r.core, SEARCH, search({ network }));
     assert.equal(text(o), envelope(SEARCH, network, NETWORK_DISABLED, "await_qualification"));
@@ -390,7 +403,7 @@ test("search on a not-qualified network: the one fixed outcome, on both networks
 });
 
 test("resolve on a not-qualified network: the one fixed outcome, on both networks, with zero client calls", async () => {
-  const r = release();
+  const r = disabled();
   for (const network of ["testnet", "mainnet"]) {
     const o = await run(r.core, RESOLVE, ref({ network }));
     assert.equal(text(o), envelope(RESOLVE, network, NETWORK_DISABLED, "await_qualification"));
@@ -404,7 +417,7 @@ test("resolve on a not-qualified network: the one fixed outcome, on both network
 });
 
 test("a disabled read charges no token: a thousand refusals leave the bucket and cooldown untouched", async () => {
-  const r = release();
+  const r = disabled();
   for (let i = 0; i < 1000; i++) await r.core.call(SEARCH, search());
   // Still thirty tokens: the gate comes before the rate check.
   for (let i = 0; i < 30; i++) assert.equal(r.core.admission.admitRead(), true);
@@ -413,11 +426,88 @@ test("a disabled read charges no token: a thousand refusals leave the bucket and
 });
 
 test("not_qualified is capability metadata only and never a call outcome", async () => {
-  const r = release();
+  const r = disabled();
   for (const o of [await run(r.core, SEARCH, search()), await run(r.core, RESOLVE, ref()), await run(r.core, VERIFY, ref()), await run(r.core, REPORT, ref())]) {
     assert.equal(text(o).includes("not_qualified"), false);
   }
   assert.ok(text(await run(r.core, CAPS)).includes("not_qualified"));
+});
+
+// ---- Production state: search on both networks, nothing else ----
+
+test("production capabilities: pinned bytes, and exactly the four production gates", async () => {
+  const r = release();
+  const o = await run(r.core, CAPS, {});
+  const operations = '{"search":{"supported":true,"reasonCode":null},"resolve":{"supported":false,"reasonCode":"not_qualified"}}';
+  assert.equal(text(o), envelope(CAPS, null,
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v3","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + `"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":true,"reasonCode":null,"operations":${operations}},`
+    + `"mainnet":{"enabled":true,"reasonCode":null,"operations":${operations}}},"operations":{"observe":{"supported":false,"reasonCode":"not_implemented"},`
+    + '"report":{"supported":false,"reasonCode":"not_implemented"}},"reports":{"supported":false,"reasonCode":"report_unavailable",'
+    + '"missing":["native_observation_report_profile"]},"limits":{"searchLimitMin":1,"searchLimitMax":20,"searchLimitDefault":10,'
+    + '"queryMaxUnits":128,"datasetKeyMaxUnits":256}},"tools":[{"name":"vera.get_capabilities","state":"available"},'
+    + '{"name":"vera.search_public_evidence","state":"available"},{"name":"vera.resolve_public_evidence","state":"not_qualified"},'
+    + '{"name":"vera.verify_public_evidence","state":"unsupported"},{"name":"vera.build_verification_report","state":"unsupported"}],'
+    + `"limits":${JSON.stringify(LIMITS)}}`, "none"));
+  assert.equal(r.calls.search + r.calls.resolvePublication + r.wire.requests.length + r.sched.sets, 0);
+  // What is advertised is what the gate holds, operation by operation.
+  assert.ok(o.kind === "result");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { networks } = (o.result.structuredContent.outcome as any).client;
+  for (const n of ["testnet", "mainnet"] as const) {
+    for (const op of ["search", "resolve"] as const) assert.equal(networks[n].operations[op].supported, T.QUALIFIED[n][op], `${n}.${op}`);
+  }
+});
+
+test("production search: one GET on the network it names, populated or empty, as unchecked candidates only", async () => {
+  for (const network of ["testnet", "mainnet"]) {
+    const r = release();
+    const found = await run(r.core, SEARCH, search({ network }));
+    assert.equal(text(found), SEARCH_GOLDEN.replaceAll("testnet", network));
+    assert.deepEqual(r.wire.requests.map((q) => [q.operation, q.method, q.network, q.url]), [
+      ["search", "GET", network, `https://explorer.veraanchor.com/v1/datasets?network=${network}&q=demo&visibility=public&limit=10`],
+    ]);
+    assert.deepEqual(r.calls, { search: 1, resolvePublication: 0, capabilities: 0, other: [] });
+    assert.equal(r.core.admission.active(), 0);
+
+    const none = release((req: C.ExplorerHttpRequest) => page([], req.network));
+    const empty = await run(none.core, SEARCH, search({ network }));
+    assert.ok(empty.kind === "result" && !empty.result.isError);
+    const { kind, network: named, candidates, hasMore, excluded, check } = empty.result.structuredContent.outcome;
+    assert.deepEqual([kind, named, candidates, hasMore, excluded, check], ["search_results", network, [], false, false, "not_independently_checked"]);
+    assert.equal(none.wire.requests.length, 1);
+  }
+});
+
+test("production search never changes network: a reply for the other one is a conflict, and nothing else is asked", async () => {
+  for (const [network, other] of [["testnet", "mainnet"], ["mainnet", "testnet"]] as const) {
+    const r = release(page([row({ hedera_network: other })], other));
+    assert.equal(text(await run(r.core, SEARCH, search({ network }))),
+      envelope(SEARCH, network, '{"kind":"source","source":"explorer","layer":"client_gate","status":"conflict","reasonCode":"response_network_mismatch"}', "none"));
+    assert.deepEqual(r.wire.requests.map((q) => q.network), [network]);
+  }
+});
+
+test("production: resolve, verify, report and invalid searches ask Explorer nothing, on either network", async () => {
+  const r = release();
+  for (const network of ["testnet", "mainnet"]) {
+    assert.equal(text(await run(r.core, RESOLVE, ref({ network }))), envelope(RESOLVE, network, OPERATION_DISABLED, "await_qualification"));
+    assert.equal(text(await run(r.core, VERIFY, ref({ network }))), envelope(VERIFY, network, VERIFY_OUT, "await_qualification"));
+    assert.equal(text(await run(r.core, REPORT, ref({ network }))), envelope(REPORT, network, REPORT_OUT, "await_qualification"));
+    for (const bad of [{ q: "" }, { q: 1 }, { q: "a".repeat(513) }, { limit: 0 }, { limit: 21 }, { limit: "5" }, { type: "proof" }, { cursor: "x" }, { url: "https://example.com" }]) {
+      const o = await run(r.core, SEARCH, search({ network, ...bad }));
+      assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", JSON.stringify(bad));
+    }
+  }
+  // The network is always named by the caller: none is assumed, corrected or tried instead.
+  for (const network of [undefined, null, "", "Testnet", "mainnet ", "previewnet", ["mainnet"]]) {
+    const o = await run(r.core, SEARCH, search({ network }));
+    assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", String(network));
+  }
+  assert.deepEqual(r.calls, { search: 0, resolvePublication: 0, capabilities: 0, other: [] });
+  assert.deepEqual([r.wire.requests.length, r.wire.clock, r.sched.sets, r.core.admission.active()], [0, 0, 0, 0]);
+  for (let i = 0; i < LIMITS.bucketCapacity; i++) assert.equal(r.core.admission.admitRead(), true);
 });
 
 // ---- Tools 4 and 5 ----
@@ -618,11 +708,11 @@ test("a rejected call never echoes a caller key or value", async () => {
 
 test("a parser that throws or answers out of contract fails closed", async () => {
   const off = realClient(page(), {}).client;
-  const boom = make(deps(off, fakeScheduler(), { parseSearchInput: () => { throw new Error("ENOENT /home/user/secret"); } }));
+  const boom = make(deps(off, fakeScheduler(), { parseSearchInput: () => { throw new Error("ENOENT /home/user/secret"); } }), OFF);
   assert.equal(text(await run(boom, SEARCH, search())), invalid(SEARCH, "input_unreadable", null));
-  const odd = make(deps(off, fakeScheduler(), { parseDatasetRef: () => ({ ok: false, error: { code: "made_up_code", field: "/etc/passwd" } }) }));
+  const odd = make(deps(off, fakeScheduler(), { parseDatasetRef: () => ({ ok: false, error: { code: "made_up_code", field: "/etc/passwd" } }) }), OFF);
   assert.equal(text(await run(odd, RESOLVE, ref())), envelope(RESOLVE, null, INTERNAL, "none"));
-  const lax = make(deps(off, fakeScheduler(), { parseDatasetRef: () => ({ ok: true, value: { network: "previewnet" } }) }));
+  const lax = make(deps(off, fakeScheduler(), { parseDatasetRef: () => ({ ok: true, value: { network: "previewnet" } }) }), OFF);
   assert.equal(text(await run(lax, RESOLVE, ref())), invalid(RESOLVE, "network_invalid", "network"));
 });
 
@@ -1233,7 +1323,7 @@ test("no ambient timestamp, randomness, timer or network effect in any call", as
   const real = { now: Date.now, random: Math.random, setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, fetch: globalThis.fetch, perf: performance.now };
   const touched: string[] = [];
   const trap = (name: string) => (): never => { touched.push(name); throw new Error(`ambient ${name}`); };
-  const r = release();
+  const r = disabled();
   const c = pendingCore();
   Date.now = trap("Date.now");
   Math.random = trap("Math.random");
@@ -1277,7 +1367,7 @@ test("call never throws and never rejects, whatever it is given", async () => {
     assert.ok(o.kind === "result" || o.kind === "rpc_error");
     assert.equal(JSON.stringify(o).includes("secret"), false);
   }
-  const broken = make(deps(realClient(page(), {}).client, { now: () => { throw new Error("/home/clock"); }, set: () => 0, clear: () => {} } as unknown as Sched));
+  const broken = make(deps(realClient(page(), {}).client, { now: () => { throw new Error("/home/clock"); }, set: () => 0, clear: () => {} } as unknown as Sched), OFF);
   assert.deepEqual(await broken.call(CAPS), { kind: "rpc_error", code: -32603 });
 });
 
@@ -1348,13 +1438,13 @@ async function tokensLeft(core: T.EvidenceCore): Promise<number> {
 // ---- Review FIX 2 and FIX 3 at the tool boundary ----
 
 test("review FIX 2: construction refuses a foreign client version; the pinned neighbor is emitted unchanged", async () => {
-  const off = realClient(page(), {}).client;
-  const caps = (version: unknown): unknown => ({ ...C.DEFAULT_CAPABILITIES, client: { ...C.DEFAULT_CAPABILITIES.client, version } });
+  const real = realClient(page(), T.QUALIFIED).client;
+  const caps = (version: unknown): unknown => ({ ...real.capabilities, client: { ...real.capabilities.client, version } });
   // The reviewer's case first: only client.version changed, to a path. A newline-bearing value is the second.
   for (const version of ["/synthetic/probe", "0.0.0\n", "0.0.0\n/synthetic/probe", "0.0.1", "", 7, null]) {
-    assert.deepEqual(T.createCore(deps({ ...off, capabilities: caps(version) })), { ok: false, reason: "capabilities_invalid" }, JSON.stringify(version));
+    assert.deepEqual(T.createCore(deps({ ...real, capabilities: caps(version) })), { ok: false, reason: "capabilities_invalid" }, JSON.stringify(version));
   }
-  const good = T.createCore(deps({ ...off, capabilities: caps(C.CLIENT_VERSION) }));
+  const good = T.createCore(deps({ ...real, capabilities: caps(C.CLIENT_VERSION) }));
   assert.ok(good.ok);
   const o = await run(good.core, CAPS, {});
   assert.equal(/synthetic|probe/.test(JSON.stringify(o)), false);
@@ -2041,7 +2131,7 @@ test("receivedAt: a budget already spent on arrival is a deadline with no client
 });
 
 test("receivedAt: local, blocked and invalid calls are answered as before, however late they are", async () => {
-  const { core, sched, calls } = release();
+  const { core, sched, calls } = disabled();
   sched.t = 90000;
   const late: T.CallOptions = { receivedAt: 1 };
   assert.equal(text(await run(core, CAPS, {}, late)), text(await run(core, CAPS, {})));

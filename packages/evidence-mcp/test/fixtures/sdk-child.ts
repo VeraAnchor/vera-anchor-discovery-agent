@@ -8,7 +8,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as C from "../../../evidence-client/src/index.ts";
 import { createSdkServing } from "../../src/sdkServer.ts";
 import { createStdioTransport } from "../../src/stdio.ts";
-import { createCore, createGatedCore } from "../../src/tools.ts";
+import { createCore, createGatedCore, QUALIFIED } from "../../src/tools.ts";
 import type { EvidenceClientPort } from "../../src/tools.ts";
 
 const log = (line: string): void => { process.stderr.write(`${line}\n`); };
@@ -46,7 +46,7 @@ const built = C.createExplorerDatasetClient({
     },
   },
   clock: { now: () => "2026-12-21T00:00:00.000Z" },
-  networks: sim ? { testnet: true } : {},
+  networks: sim ? { testnet: true } : QUALIFIED,
 });
 if (!built.ok) throw new Error("fixture client");
 

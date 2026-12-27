@@ -30,7 +30,7 @@ test("identity constants", () => {
   assert.equal(S.PACKAGE_NAME, "@veraanchor/evidence-mcp");
   assert.equal(S.SERVER_NAME, "vera-evidence-mcp");
   assert.equal(S.RESULT_SCHEMA_VERSION, "va.evidence-mcp.result.v1");
-  assert.equal(S.CAPABILITIES_VERSION, "va.evidence-mcp.capabilities.v2");
+  assert.equal(S.CAPABILITIES_VERSION, "va.evidence-mcp.capabilities.v3");
   assert.deepEqual(S.NETWORKS, ["testnet", "mainnet"]);
 });
 

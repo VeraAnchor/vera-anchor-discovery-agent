@@ -82,7 +82,7 @@ const byId = (frames: Frame[], id: unknown): Frame => {
   return f;
 };
 
-test("real pipes, current revision: direct calls without initialize; five tools, contracted outcomes, zero client sends", async () => {
+test("real pipes, current revision: direct calls without initialize; five tools, contracted outcomes, one client send for the one valid search", async () => {
   const c = launch("release");
   await c.write(
     modern(1, "tools/list"), modern("1", "tools/call", { name: CAPS }), modern(3, "tools/call", { name: SEARCH, arguments: query() }),
@@ -101,17 +101,19 @@ test("real pipes, current revision: direct calls without initialize; five tools,
   assert.equal(caps.structuredContent.outcome.kind, "capabilities");
   assert.equal(caps.content[0].text, JSON.stringify(caps.structuredContent));
   assert.equal(caps.isError, false);
-  for (const id of [3, 4]) assert.deepEqual(byId(f, id).result.structuredContent.outcome, { kind: "client", status: "denied", reasonCode: "network_disabled", missing: [] });
+  assert.equal(byId(f, 3).result.structuredContent.outcome.kind, "search_results");
+  assert.equal(byId(f, 3).result.isError, false);
+  assert.deepEqual(byId(f, 4).result.structuredContent.outcome, { kind: "client", status: "denied", reasonCode: "operation_disabled", missing: [] });
   assert.equal(byId(f, 5).result.structuredContent.outcome.reasonCode, "operation_unsupported");
   assert.equal(byId(f, 6).result.structuredContent.outcome.reasonCode, "report_unavailable");
-  for (const id of [3, 4, 5, 6, 7]) assert.equal(byId(f, id).result.isError, true);
+  for (const id of [4, 5, 6, 7]) assert.equal(byId(f, id).result.isError, true);
   assert.deepEqual(byId(f, 7).result.structuredContent.outcome, { kind: "invalid_input", error: { code: "unknown_field", field: null } });
   assert.deepEqual(byId(f, 8).error, { code: -32602, message: "Invalid params" });
   assert.deepEqual(byId(f, null).error, { code: -32700, message: "Parse error" });
   assert.deepEqual(byId(f, 9).error, { code: -32601, message: "Method not found" });
   assert.equal(c.stdout().includes("SECRET"), false);
   assert.equal(e.code, 0);
-  assert.match(e.stderr, /^END input_end sends=0 live=0 overloaded=0\n$/);
+  assert.match(e.stderr, /^END input_end sends=1 live=0 overloaded=0\n$/);
   assertPure(c, e);
 });
 
@@ -146,10 +148,10 @@ test("real pipes, legacy 2025-11-25: initialize, list and calls without modern f
   assert.deepEqual(Object.keys(byId(f, 1).result), ["tools"]);
   assert.equal(JSON.stringify(byId(f, 1).result.tools), LISTING);
   assert.deepEqual(Object.keys(byId(f, 2).result).sort(), ["content", "isError", "structuredContent"]);
-  assert.equal(byId(f, 2).result.structuredContent.outcome.reasonCode, "network_disabled");
+  assert.equal(byId(f, 2).result.structuredContent.outcome.kind, "search_results");
   assert.deepEqual(byId(f, 3).result, {});
   assert.equal(e.code, 0);
-  assert.match(e.stderr, /^END input_end sends=0 /);
+  assert.match(e.stderr, /^END input_end sends=1 /);
   assertPure(c, e);
 });
 

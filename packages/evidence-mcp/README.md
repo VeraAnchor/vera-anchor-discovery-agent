@@ -1,9 +1,10 @@
 # @veraanchor/evidence-mcp (private, 0.0.0)
 
 A public, read-only, Dataset-first evidence MCP: the local stdio server `vera-evidence-mcp` and its core. It needs no
-account, credentials, configuration or network. **No network is qualified yet**, so search and resolve are refused, and
-verification and reports are unsupported. Not published: it is installed from locally built tarballs. Not yet tested
-with third-party MCP clients.
+account, credentials or configuration. **Dataset search is enabled on testnet and mainnet** and reads the public Vera
+Anchor Explorer. Its results are unchecked discovery candidates. Resolve is refused on both networks, and verification
+and reports are unsupported. Not published: it is installed from locally built tarballs. Not yet tested with third-party
+MCP clients.
 
 ## Install and run
 
@@ -88,7 +89,7 @@ no exporter and sends nothing anywhere.
 | Stdio transport (internal module) | implemented, tested offline and over real pipes |
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
-| Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Never yet used against Explorer; no operation is qualified |
+| Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Search was run against the public Explorer on both networks before it was enabled; resolve never was |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -198,8 +199,15 @@ Known limits, both inherited from the transport's backpressure:
 
 ## Qualification state
 
-- **Networks:** testnet and mainnet are both `not_qualified`. Search and resolve return `denied` / `network_disabled`
-  without calling the client. The flags are constants in the source; no argument, variable or file changes them.
+| | testnet | mainnet |
+|---|---|---|
+| Search | enabled | enabled |
+| Resolve | `not_qualified` | `not_qualified` |
+
+- **Search:** one request, to the network the caller names. No network is assumed, and none is tried in place of another.
+- **Resolve:** returns `denied` / `operation_disabled` on both networks without calling the client.
+- **Flags:** constants in the source; no argument, variable or file changes them. `capabilitiesVersion` changes with them
+  and is now `va.evidence-mcp.capabilities.v3`.
 - **Operations:** search and resolve are qualified separately on each network, and a call for one that is off sends
   nothing. `vera.get_capabilities` states each one under `client.networks.<network>.operations`. A tool's `state` there is
   `available` once its operation is qualified on at least one network. The server does not start if the client and the

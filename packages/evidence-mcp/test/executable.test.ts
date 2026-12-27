@@ -1,6 +1,7 @@
 // The executable itself: src/cli.ts as a real child process on real pipes. No shell, no inherited environment, bounded
 // time and output, and only children started here are signalled. Offline. Release flags unless a test names a SIM_MODE,
 // which swaps in fixtures/executable-child.ts for the production composition; src/cli.ts is the same file either way.
+// The release flags allow search, so every child without a SIM_MODE has its name lookups refused, see NO_LOOKUPS.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { REFUSED_ENVIRONMENT, SHUTDOWN_SIGNALS } from "../src/lifecycle.ts";
 import { LIMITS } from "../src/schemas.ts";
 import { TOOLS } from "../src/tools.ts";
+import { fakeNet, manualScheduler, tick } from "./fixtures/fakeNet.ts";
 import "./fixtures/source-client.ts";
 
 const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
@@ -24,12 +26,26 @@ const call = (id: unknown, name: string, args?: object) => modern(id, "tools/cal
 const ref = { type: "dataset", network: "testnet", datasetKey: "demo", datasetVersionId: "1a111111-2222-4333-8444-55555555555f" };
 const query = { type: "dataset", network: "testnet", q: "demo" };
 
+// Preload for a child on release flags: each lookup is refused and named on stderr. The Explorer transport connects only
+// to an address it has just looked up, so nothing leaves this machine, and an empty stderr shows that nothing tried to.
+const NO_LOOKUPS = `data:text/javascript,${encodeURIComponent(`
+import { Resolver } from "node:dns/promises";
+for (const kind of ["resolve4", "resolve6"]) {
+  Resolver.prototype[kind] = async (name) => {
+    process.stderr.write("LOOKUP " + kind + " " + name + "\\n");
+    throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+  };
+}`)}`;
+const LOOKED_UP = "LOOKUP resolve4 explorer.veraanchor.com\nLOOKUP resolve6 explorer.veraanchor.com\n";
+const UNREACHED = { kind: "transport", failure: "connection_failed", retryable: true };
+const RESOLVE_OFF = { kind: "client", status: "denied", reasonCode: "operation_disabled", missing: [] };
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Frame = Record<string, any>;
 interface Options { readonly sim?: string; readonly args?: readonly string[]; readonly env?: Record<string, string>; readonly read?: boolean }
 
 function launch(o: Options = {}) {
-  const preload = ["--import", at("./fixtures/source-client.ts"), ...(o.sim === undefined ? [] : ["--import", at("./fixtures/executable-child.ts")])];
+  const preload = ["--import", at("./fixtures/source-client.ts"), "--import", o.sim === undefined ? NO_LOOKUPS : at("./fixtures/executable-child.ts")];
   const child = spawn(process.execPath, [...preload, CLI, ...(o.args ?? [])], {
     env: { ...o.env, ...(o.sim !== undefined && { SIM_MODE: o.sim }) }, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
@@ -88,9 +104,9 @@ const parallel = { concurrency: 4 };
 
 test("serving", parallel, async (t) => {
   await Promise.all([
-    t.test("current revision: five tools in order, their release outcomes, nothing on stderr, exit 0 at end of input", async () => {
+    t.test("current revision: five tools in order, their release outcomes, no lookup and nothing on stderr, exit 0 at end of input", async () => {
       const c = launch();
-      c.write(modern(1, "tools/list"), call(2, CAPS), call(3, SEARCH, query), call(4, RESOLVE, { ...ref, network: "mainnet" }), call(5, VERIFY, ref), call(6, REPORT, ref));
+      c.write(modern(1, "tools/list"), call(2, CAPS), call(3, RESOLVE, ref), call(4, RESOLVE, { ...ref, network: "mainnet" }), call(5, VERIFY, ref), call(6, REPORT, ref));
       await c.frames(6);
       c.child.stdin.end();
       const e = await c.end();
@@ -100,13 +116,22 @@ test("serving", parallel, async (t) => {
       const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string };
       assert.deepEqual(caps.server, { name: "vera-evidence-mcp", version: pkg.version });
       assert.deepEqual([caps.client.networks.testnet, caps.client.networks.mainnet], Array(2).fill({
-        enabled: false, reasonCode: "not_qualified", operations: { search: { supported: false, reasonCode: "not_qualified" }, resolve: { supported: false, reasonCode: "not_qualified" } },
+        enabled: true, reasonCode: null, operations: { search: { supported: true, reasonCode: null }, resolve: { supported: false, reasonCode: "not_qualified" } },
       }));
-      for (const id of [3, 4]) assert.deepEqual(outcome(byId(e.frames, id)), { kind: "client", status: "denied", reasonCode: "network_disabled", missing: [] });
+      for (const id of [3, 4]) assert.deepEqual(outcome(byId(e.frames, id)), RESOLVE_OFF);
       assert.equal(outcome(byId(e.frames, 5)).reasonCode, "operation_unsupported");
       assert.equal(outcome(byId(e.frames, 6)).reasonCode, "report_unavailable");
       assert.deepEqual([e.code, e.err], [0, ""]);
     }),
+    ...["testnet", "mainnet"].map((network) => t.test(`release flags: a ${network} search is dispatched, once, to Explorer's name`, async () => {
+      const c = launch();
+      c.write(call(1, SEARCH, { ...query, network }));
+      await c.frames(1);
+      c.child.stdin.end();
+      const e = await c.end();
+      assert.deepEqual([outcome(byId(e.frames, 1)), byId(e.frames, 1).result.structuredContent.network], [UNREACHED, network]);
+      assert.deepEqual([e.code, e.err], [0, LOOKED_UP]);
+    })),
     t.test("legacy revision through initialize", async () => {
       const c = launch();
       c.write(legacy(0, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "0" } }));
@@ -117,8 +142,8 @@ test("serving", parallel, async (t) => {
       const e = await c.end();
       assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.0.0" } });
       assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
-      assert.equal(outcome(byId(e.frames, 2)).reasonCode, "network_disabled");
-      assert.deepEqual([e.code, e.err], [0, ""]);
+      assert.deepEqual(outcome(byId(e.frames, 2)), UNREACHED);
+      assert.deepEqual([e.code, e.err], [0, LOOKED_UP]);
     }),
     t.test("malformed input is answered with fixed errors and reflected nowhere; the connection stays usable", async () => {
       const c = launch();
@@ -279,21 +304,74 @@ test("output failures and faults", parallel, async (t) => {
   ]);
 });
 
-test("production composition: identity pinned to the manifest, both networks off, and a client that reads nothing", async () => {
+test("production composition: identity pinned to the manifest, and nothing but a valid search touches a clock, timer or the network", async () => {
   const { createProductionCore, SERVER_IDENTITY } = await import("../src/serve.ts");
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string; bin: Record<string, string> };
   assert.deepEqual(SERVER_IDENTITY, { name: "vera-evidence-mcp", version: pkg.version });
   assert.deepEqual(Object.keys(pkg.bin), [SERVER_IDENTITY.name]);
-  // The clock and the timers fault: a release-flag call needs neither the client's receipt clock nor a timer.
+  // The clock and the timers fault: starting, and every call but a valid search, needs neither the client's receipt clock
+  // nor a timer.
   const fault = (): never => { throw new Error("not expected"); };
   // So do Node's network parts: nothing is looked up or connected.
   const net = { resolver: fault, agent: fault, request: fault, rootCertificates: fault };
   const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault, net });
   assert.ok(made.ok);
   for (const network of ["testnet", "mainnet"]) {
-    for (const [tool, args] of [[SEARCH, { ...query, network }], [RESOLVE, { ...ref, network }]] as const) {
+    for (const [tool, args, expected] of [
+      [RESOLVE, { ...ref, network }, RESOLVE_OFF],
+      [VERIFY, { ...ref, network }, { kind: "client", status: "unsupported", reasonCode: "operation_unsupported", missing: ["qualified_verifier_release", "qualified_network"] }],
+      [REPORT, { ...ref, network }, { kind: "client", status: "unsupported", reasonCode: "report_unavailable", missing: ["native_observation_report_profile"] }],
+      [SEARCH, { ...query, network, q: "" }, { kind: "invalid_input", error: { code: "query_length", field: "q" } }],
+      [SEARCH, { ...query, network, limit: 21 }, { kind: "invalid_input", error: { code: "limit_invalid", field: "limit" } }],
+      [SEARCH, { ...query, network: `${network} ` }, { kind: "invalid_input", error: { code: "network_invalid", field: "network" } }],
+    ] as const) {
       const r = await made.core.call(tool, args);
-      assert.equal(r.kind === "result" && JSON.stringify(r.result.structuredContent.outcome), '{"kind":"client","status":"denied","reasonCode":"network_disabled","missing":[]}');
+      assert.ok(r.kind === "result");
+      assert.deepEqual(r.result.structuredContent.outcome, expected);
     }
+  }
+});
+
+test("production composition: a search reaches Explorer once, on the network it names, and answers for that network only", async () => {
+  const { createProductionCore } = await import("../src/serve.ts");
+  const row = (network: string) => ({
+    hedera_network: network, dataset_key: "demo", dataset_id: "0d000000-0000-4000-8000-00000000000d", dataset_version_id: ref.datasetVersionId, visibility: "public",
+    display_name: null, active_version: 1, is_disabled: false, deleted_at: null, owner_user_id: "SECRET_OWNER",
+  });
+  const start = () => {
+    const f = fakeNet();
+    const clock = manualScheduler();
+    const made = createProductionCore({ net: f.net, scheduler: clock, utcNow: () => "2026-12-21T00:00:00.000Z" });
+    assert.ok(made.ok);
+    assert.deepEqual([f.log, clock.set_], [[], []]);
+    const { core } = made;
+    // One search, answered as `from` with these rows.
+    const search = async (network: string, from: string, items: object[]) => {
+      const result = core.call(SEARCH, { ...query, network });
+      await tick();
+      const x = f.calls.at(-1);
+      assert.ok(x !== undefined);
+      x.respond(200, { "content-type": "application/json", "x-hedera-network": from });
+      x.data(Buffer.from(JSON.stringify({ network: from, items, count: items.length, nextCursor: null })));
+      x.end();
+      const r = await result;
+      assert.ok(r.kind === "result");
+      assert.equal(JSON.stringify(r.result).includes("SECRET"), false);
+      assert.ok(f.idle() && clock.timers.size === 0);
+      return r.result.structuredContent as Frame;
+    };
+    return { ...f, search };
+  };
+  for (const [network, other] of [["testnet", "mainnet"], ["mainnet", "testnet"]] as const) {
+    const c = start();
+    const found = await c.search(network, network, [row(network)]);
+    assert.deepEqual([found.network, found.outcome.kind, found.outcome.network, found.outcome.check], [network, "search_results", network, "not_independently_checked"]);
+    assert.deepEqual(found.outcome.candidates.map((x: Frame) => [x.ref, x.check]), [[{ ...ref, network }, "not_independently_checked"]]);
+    const empty = await c.search(network, network, []);
+    assert.deepEqual([empty.outcome.kind, empty.outcome.candidates], ["search_results", []]);
+    const crossed = await c.search(network, other, [row(other)]);
+    assert.deepEqual([crossed.network, crossed.outcome.status, crossed.outcome.reasonCode], [network, "conflict", "network_header_mismatch"]);
+    assert.deepEqual(c.calls.map((x) => [x.options.host, x.options.port, x.options.path]),
+      Array(3).fill(["explorer.veraanchor.com", 443, `/v1/datasets?network=${network}&q=demo&visibility=public&limit=10`]));
   }
 });
