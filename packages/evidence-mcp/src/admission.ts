@@ -25,6 +25,9 @@ export interface Admission {
   // Starts or extends the process-wide cooldown. Never shortens an active one. An unusable value means the default.
   // On an unreadable clock the span stays pending: nothing is admitted until the next readable sample starts it.
   cooldown(ms: number): void;
+  // Whether a read may be sent now: false during the process cooldown or while the clock is unreadable. Charges nothing
+  // and changes nothing. For the further reads of one call that admitRead has already charged.
+  mayRead(): boolean;
 }
 
 // A usable clock reading: finite, and small enough that whole milliseconds are still exact.
@@ -91,7 +94,15 @@ export function createAdmission(clock: Pick<Scheduler, "now">): Admission {
     else pendingSpan = Math.max(pendingSpan, span);
   }
 
-  return Object.freeze({ tryAcquire, active: () => active, admitRead, cooldown });
+  function mayRead(): boolean {
+    let now: number;
+    try { now = clock.now(); } catch { return false; }
+    // A span still waiting for a readable clock is a cooldown that has not ended.
+    if (!isReading(now) || pendingSpan > 0) return false;
+    return cooldownEnd === null || now >= cooldownEnd;
+  }
+
+  return Object.freeze({ tryAcquire, active: () => active, admitRead, cooldown, mayRead });
 }
 
 export type Supervised =

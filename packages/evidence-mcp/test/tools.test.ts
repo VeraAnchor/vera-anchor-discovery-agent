@@ -1092,8 +1092,14 @@ test("no evidence state survives a call: the same core answers each request from
   assert.ok(second.kind === "result");
   assert.equal(second.result.structuredContent.outcome.status, "stale_reference");
   assert.equal(q.wire.requests.length, 2);
-  assert.deepEqual(Object.keys(q.core), ["tools", "admission", "call"]);
+  // `close` releases session state. This core, like the release build, holds none: closing it changes nothing.
+  assert.deepEqual(Object.keys(q.core), ["tools", "admission", "call", "close"]);
   assert.equal(Object.isFrozen(q.core), true);
+  q.core.close();
+  const third = await run(q.core, RESOLVE, ref());
+  assert.ok(third.kind === "result");
+  assert.equal(third.result.structuredContent.outcome.status, "stale_reference");
+  assert.equal(q.wire.requests.length, 3);
 });
 
 test("malicious evidence strings stay inert data", async () => {

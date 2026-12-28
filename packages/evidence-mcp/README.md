@@ -57,7 +57,8 @@ continues, and the SDK's text is never shown.
 
 - Five fixed tool descriptors with closed input and output schemas.
 - `createCore(deps)`: argument validation, qualification gate, eight permits without a queue, rate limit and cooldown,
-  a ten-second budget from intake, cancellation, and a closed deterministic projection of every outcome.
+  a ten-second budget from intake, cancellation, and a closed deterministic projection of every outcome. `core.close()`
+  releases what a core holds for its session; the server calls it when the connection ends. As built it holds nothing.
 - Stream-independent frame guards: `createInboundGuard`, `createInFlight`, `encodeOutbound`, `fitToolResponse` and
   `rpcErrorMessage`.
 - An internal stdio transport (`src/stdio.ts`, not exported): bounded line framing over injected byte streams, the
@@ -67,7 +68,11 @@ continues, and the SDK's text is never shown.
 - An internal Explorer transport (`src/transportNode.ts` and `src/address.ts`, not exported): one bounded HTTPS GET to the
   fixed Explorer origin. See "Explorer transport" below.
 - An internal Mirror transport and observer (`src/mirrorTransport.ts` and `src/mirrorObserver.ts`, not exported): the published
-  verifier's message check over bounded reads. **Nothing in the server uses them.** See "Mirror transport and observer" below.
+  verifier's message check over bounded reads. **The server as built does not load or use them.** See "Mirror transport and
+  observer" below.
+- Resolution handles and publication observation (`src/handles.ts`, not exported, and a second result contract): **off in
+  the server as built**, and reachable only by a test that builds a core with it enabled. See "Resolution handles and
+  publication observation" below.
 - The executable `vera-evidence-mcp`: `src/cli.ts` (process, start-up checks and Node's network modules),
   `src/lifecycle.ts` (signals, exit codes, shutdown grace) and `src/serve.ts` (production composition). None is exported.
 
@@ -94,8 +99,9 @@ no exporter and sends nothing anywhere.
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
 | Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Search and resolve were each run against the public Explorer on both networks before they were enabled, never both enabled in one process |
-| Mirror transport and observer (internal modules) | implemented, not wired. Tested offline with synthetic replies and the published verifier. Never run against a real Mirror |
-| Verification and reports | not implemented |
+| Mirror transport and observer (internal modules) | implemented, not loaded by the server as built. Tested offline with synthetic replies and the published verifier. Never run against a real Mirror |
+| Resolution handles and publication observation | implemented, off on both networks. Tested offline only, through the real client, core, observer and verifier with synthetic replies. Never run against a real Explorer or Mirror |
+| Verification and reports | unsupported in the server as built. No report builder exists |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -130,11 +136,12 @@ node test/live/explorer.ts testnet resolve <datasetKey> <datasetVersionId>
 It qualifies the one named operation in its own child process only. It needs a direct connection to the internet, and the
 packages installed as for the tests.
 
-## Mirror transport and observer (internal, not reachable)
+## Mirror transport and observer (internal, not reachable in the server as built)
 
 `createMirrorObserver({ net, scheduler, onRetryAfter, mayRead })` fills the Evidence Client's publication-observation slot:
 `observe({ ref, publication }, signal)`. It has the published verifier read one Hedera message and returns the verifier's own
-status and code. No tool, flag or argument leads to it, and `verify` still returns `unsupported`.
+status and code. In the server as built no tool, flag or argument leads to it, `src/serve.ts` does not import it, and `verify`
+returns `unsupported`. The one way to it is a resolution handle, in a core built with publication observation enabled.
 
 - **What it says:** that the message at one network, topic and sequence number has this SHA3-512 digest, length and consensus
   time, according to the Mirror. Not that the message is about the Dataset, nor that any manifest hash or fingerprint is right.
@@ -261,10 +268,106 @@ Known limits, both inherited from the transport's backpressure:
 - **Verification and reports:** unsupported. Both tools validate the reference, then return an explicit `unsupported`
   outcome and perform no check.
 
+## Resolution handles and publication observation (implemented, off)
+
+| | testnet | mainnet |
+|---|---|---|
+| Publication observation | off | off |
+
+The server as built is unchanged by this section: it serves `va.evidence-mcp.result.v1` and
+`va.evidence-mcp.capabilities.v4`, `vera.verify_public_evidence` takes a reference and returns `unsupported`, no resolve
+result has a `resolutionHandle`, no handle store or observer is built, and no Mirror is read. The flag is the constant
+`OBSERVATION` in `src/tools.ts`; no argument, variable or file changes it. What follows is what a core serves when a test
+builds it with observation enabled for a network (`composeCore(host, flags, { networks, createObserver })`).
+
+**The workflow.** Search, then resolve one exact version, then observe its publication:
+
+1. `vera.resolve_public_evidence` returns its usual `publication_resolution` and, beside it, a `resolutionHandle`.
+2. `vera.verify_public_evidence` takes `{ "resolutionHandle": "<handle>", "mode": "publication_observation" }` and reads
+   the one Hedera message that resolution named, from the Mirror, through the published verifier.
+3. The result is a `publication_observation`: what Explorer asserted and what the Mirror reported, as two blocks.
+
+There is no sixth tool, and the caller never supplies a message ID, topic, sequence number or transaction.
+
+**What changed in the contract.** A second, separately versioned contract; the first is untouched.
+
+| | Server as built | With observation enabled |
+|---|---|---|
+| `schemaVersion` of every result | `va.evidence-mcp.result.v1` | `va.evidence-mcp.result.v2` |
+| `capabilitiesVersion` | `va.evidence-mcp.capabilities.v4` | `va.evidence-mcp.capabilities.v5`, with an `observation` block: mode, verifier release, networks, handle and Mirror limits |
+| Resolve outcome `publication_resolution` | `kind`, `observation` | also `resolutionHandle`: 43 base64url characters, or `null` |
+| Verify input | a Dataset reference | `resolutionHandle` and `mode` only. Any other member is `unknown_field` |
+| Verify outcomes | `unsupported` | `publication_observation`; `handle` / `handle_expired`; `observer` / `stopped`; `transport` / `deadline_exceeded`; `invalid_input`; `server` |
+| Remedies | as before | also `resolve_again`, for `handle_expired` |
+| Verify tool state | `unsupported` | `available` |
+
+Search and report are the same under both but for the version they carry.
+
+**A handle** is an opaque name for one resolution that this running server validated. It is 32 bytes from the platform's
+secure random source and carries nothing: no key, version, network or time can be read from it.
+
+- **What it names:** a frozen copy of exactly these values of the resolution: network, Dataset key, version UUID, Dataset ID,
+  version number, fingerprint, manifest hash, the version's own publication locator with its transaction ID, the time this
+  server received Explorer's reply, and the contract, mode and verifier release it was taken under. No title, no upstream
+  reply, no object a caller holds.
+- **When one is issued:** only with a `publication_resolution`, so only for a public, enabled, exact active version that
+  has a publication locator of its own, on a network where observation is enabled. Otherwise `resolutionHandle` is `null`,
+  or the outcome is not a resolution and has no such member.
+- **Lifetime:** 300,000 ms from issuance on the monotonic clock. Using it does not extend it. Time that runs back restores
+  nothing. It ends with the process and with the connection.
+- **Bounds:** at most 256 handles and 16,777,216 bytes in one server. Each is charged 512 bytes plus two for every character
+  of the handle and of the snapshot's JSON text. When a bound is reached the oldest handles that no observation is using are
+  dropped. A snapshot that a running observation still holds stays charged until it stops. If no room can be made, the
+  resolution is returned with `null`.
+- **Scope:** the server that issued it, and nothing else. Nothing is written to disk or shared. A handle grants nothing:
+  it replaces no check and is no proof that anything was resolved.
+- **Gone is gone, for one reason only:** an unknown, expired, dropped, closed or foreign handle of the right form all give
+  the same `handle_expired`, with no network and no other detail. Resolve again. Text of another form is `handle_invalid`.
+
+**An observation** uses the snapshot and nothing else. Explorer is not read again, so a version or publication that
+changed after the resolution changes nothing, and is not noticed. Each call reads the Mirror afresh, takes a permit and a
+rate-limit token like any read, a miss included, and shares the ten-second budget and the 429 cooldown with Explorer
+reads. A handle that expires while its observation is being read gives `handle_expired`, not the result.
+
+- `explorer`: Explorer's assertion as it was resolved, always `not_independently_checked`, with `receivedAt`.
+- `mirror`: the verifier's own `status` and `reasonCode`, its `receivedAt`, and when `resolved` the message's network,
+  topic, sequence number, consensus timestamp, SHA3-512 digest and byte length. Never the message. A transaction is
+  reported only if the resolution named one, as a separate fact.
+- `checkedClaims`, `uncheckedClaims`, `limitations`: the Evidence Client's own lists.
+
+An `unavailable` or `conflict` answer from the Mirror is still a completed observation and not an error. `observer` /
+`stopped` is this server's own decision (`scope_invalid`, `egress_denied`, `operation_limit`, `verifier_failed`,
+`inconsistent_result`) and never the Mirror's word.
+
+**What it does not say.** That the message is about the Dataset. That the transaction belongs to the message. That the
+fingerprint or manifest hash is right: the message digest is compared with neither. That the Dataset, its files or its
+owner were verified. There is no verdict, score or policy decision.
+
+**Known limits.**
+
+- The two `receivedAt` values exist only under the v2 contract. v1 results carry no receipt time.
+- The nested `client` capabilities are the client's own and still report `observe` as not implemented; the `observation`
+  block is this server's statement.
+- A handle whose reply the transport dropped after the core had fixed it (the request was cancelled while its reply was
+  queued, or the reply was replaced as too large) stays in the store, known to nobody, until it expires or is dropped.
+- With the rate limit of this server the entry bound cannot be reached inside one handle lifetime. The bounds are tested
+  on the store directly.
+
+**Before it can be enabled.** None of this is done:
+
+1. Live qualification against the public Explorer and Mirror, per network, by hand: one resolve and one observation of a
+   known public Dataset version, with the request count and hosts recorded.
+2. A decision to remove or keep the native-report release gate. Reports stay unsupported either way until a report profile
+   exists.
+3. The enabling change itself: `OBSERVATION` set per network, the observer passed in by `src/serve.ts`, which then imports
+   the Mirror modules and the verifier at run time, and the tests that pin the release build to v1 and v4 changed with it.
+4. Tests with third-party MCP clients.
+
 ## Assurance limits
 
 Search results are unchecked discovery candidates. Resolution restates what Explorer reports about one exact Dataset
-version. Neither is verification, and no output says so. Explorer data is Explorer's claim.
+version. Neither is verification, and no output says so. Explorer data is Explorer's claim. A publication observation,
+where a test enables it, adds what the Mirror reports about one message and is not verification either.
 
 ## Develop
 

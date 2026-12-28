@@ -1,11 +1,14 @@
 // Normalized tool outcomes (S:75-106, R:58-72). Everything the injected client returns is untrusted here: it is
 // rebuilt field by field from an allowlist, in contract order, then checked against the tool's closed output schema
 // and the runtime bindings below. Evidence strings are copied as inert data and never read for meaning.
-// No receipt time is projected and no clock, randomness or locale formatting is used.
-import type { JsonSchema, Network, Remedy, ServerStatus, ToolName } from "./schemas.ts";
+// The release contract projects no receipt time; an observation under the handle contract carries the two times it is
+// given. No clock, randomness or locale formatting is used here.
+import type { JsonSchema, Network, ObserverStop, Remedy, ServerStatus, ToolName } from "./schemas.ts";
 import {
-  CAPABILITIES_VERSION, conforms, deepFreeze, LIMITS, OUTPUT_SCHEMAS, REPORT_MISSING, RESULT_SCHEMA_VERSION, SERVER_STATUSES,
-  toolStates, TRANSPORT_FAILURES, utf8Bytes, VERIFY_MISSING,
+  CAPABILITIES_VERSION, CAPABILITIES_VERSION_V5, conforms, deepFreeze, HANDLE_LIMITS, HANDLE_REMEDY, LIMITS,
+  MIRROR_OBSERVATION_LIMITS, NOT_INDEPENDENTLY_CHECKED, OBSERVATION_MODE, OBSERVATION_OUTPUT_SCHEMAS, OUTPUT_SCHEMAS,
+  REPORT_MISSING, RESULT_SCHEMA_VERSION, RESULT_SCHEMA_VERSION_V2, SERVER_STATUSES, toolStates, TRANSPORT_FAILURES,
+  UTC_INSTANT_PATTERN, utf8Bytes, VERIFIER, VERIFY_MISSING,
 } from "./schemas.ts";
 
 export interface Outcome {
@@ -13,8 +16,18 @@ export interface Outcome {
   readonly [field: string]: unknown;
 }
 
+// One generation of the result contract: the version every envelope carries, and each tool's closed output schema.
+export interface Contract {
+  readonly version: typeof RESULT_SCHEMA_VERSION | typeof RESULT_SCHEMA_VERSION_V2;
+  readonly schemas: { readonly [T in ToolName]: JsonSchema };
+}
+// What the release build serves.
+export const RELEASE_CONTRACT: Contract = Object.freeze({ version: RESULT_SCHEMA_VERSION, schemas: OUTPUT_SCHEMAS });
+// Resolution handles and publication observation. Served only by a core built with observation enabled (tools.ts).
+export const HANDLE_CONTRACT: Contract = Object.freeze({ version: RESULT_SCHEMA_VERSION_V2, schemas: OBSERVATION_OUTPUT_SCHEMAS });
+
 export interface Envelope {
-  readonly schemaVersion: typeof RESULT_SCHEMA_VERSION;
+  readonly schemaVersion: Contract["version"];
   readonly tool: ToolName;
   readonly network: Network | null;
   readonly outcome: Outcome;
@@ -52,6 +65,12 @@ export const reportUnavailableOutcome = (): Outcome => (
 );
 // The same value as client expiry (R:78).
 export const deadlineOutcome = (): Outcome => ({ kind: "transport", failure: "deadline_exceeded", retryable: true });
+// The handle names no live resolution in this instance. One value, whatever the reason (05 rows 45, 47, 49).
+export const handleExpiredOutcome = (): Outcome => ({ kind: "handle", status: "handle_expired" });
+// This server stopped the observation itself. Never the Mirror's word.
+export const observerStoppedOutcome = (reasonCode: ObserverStop): Outcome => (
+  { kind: "observer", status: "stopped", reasonCode, retryable: false }
+);
 
 // ---- Allowlist reading of untrusted values ----
 
@@ -123,11 +142,7 @@ function rebuild(raw: unknown): Outcome {
           kind: scalar(o, "kind"), source: scalar(o, "source"), mode: scalar(o, "mode"), ref: ref(member(o, "ref")),
           datasetId: scalar(o, "datasetId"), version: scalar(o, "version"), datasetFingerprint: scalar(o, "datasetFingerprint"),
           manifestHash: scalar(o, "manifestHash"),
-          publication: {
-            network: scalar(p, "network"), entityKind: scalar(p, "entityKind"), entityId: scalar(p, "entityId"),
-            topicId: scalar(p, "topicId"), sequenceNumber: scalar(p, "sequenceNumber"), messageId: scalar(p, "messageId"),
-            transactionId: scalar(p, "transactionId"),
-          },
+          publication: publication(p),
           check: scalar(o, "check"), uncheckedClaims: strings(o, "uncheckedClaims", 16), limitations: strings(o, "limitations", 16),
         },
       };
@@ -161,6 +176,69 @@ export function projectClientOutcome(raw: unknown): Outcome | null {
   }
 }
 
+const isUtcInstant = (v: unknown): v is string => conforms({ type: "string", pattern: UTC_INSTANT_PATTERN }, v);
+
+// When the client received a resolution it returned, or null when the reply carries no such time. The one member of a
+// reply that the outcome above leaves out: it is kept with a resolution handle and never placed in a resolve result.
+export function projectReceiptTime(raw: unknown): string | null {
+  try {
+    const receipt = member(raw, "receipt");
+    const at = scalar(receipt, "receivedAt");
+    return scalar(receipt, "source") === "explorer" && isUtcInstant(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+function publication(p: unknown): Record<string, unknown> {
+  return {
+    network: scalar(p, "network"), entityKind: scalar(p, "entityKind"), entityId: scalar(p, "entityId"),
+    topicId: scalar(p, "topicId"), sequenceNumber: scalar(p, "sequenceNumber"), messageId: scalar(p, "messageId"),
+    transactionId: scalar(p, "transactionId"),
+  };
+}
+
+// The publication-observation outcome from the client's own two-source snapshot, rebuilt by allowlist like every other
+// client value. The two times are this server's: when Explorer's assertion was received, at resolution, and when the
+// Mirror's answer was, in this call. Null when the snapshot has another shape or a time is not one.
+export function projectObservation(raw: unknown, explorerReceivedAt: unknown, mirrorReceivedAt: unknown): Outcome | null {
+  try {
+    if (!isUtcInstant(explorerReceivedAt) || !isUtcInstant(mirrorReceivedAt)) return null;
+    const e = member(raw, "explorer");
+    const eo = member(e, "observation");
+    const m = member(raw, "mirror");
+    const mo = member(m, "observation");
+    const tx = mo === null ? null : member(mo, "transaction");
+    return {
+      kind: "publication_observation",
+      mode: scalar(raw, "mode"),
+      ref: ref(member(raw, "ref")),
+      explorer: {
+        source: scalar(e, "source"), status: scalar(e, "status"), reasonCode: scalar(e, "reasonCode"),
+        receivedAt: explorerReceivedAt, check: NOT_INDEPENDENTLY_CHECKED,
+        observation: {
+          datasetId: scalar(eo, "datasetId"), version: scalar(eo, "version"), datasetFingerprint: scalar(eo, "datasetFingerprint"),
+          manifestHash: scalar(eo, "manifestHash"), publication: publication(member(eo, "publication")),
+        },
+      },
+      mirror: {
+        source: scalar(m, "source"), status: scalar(m, "status"), reasonCode: scalar(m, "reasonCode"), receivedAt: mirrorReceivedAt,
+        observation: mo === null ? null : {
+          network: scalar(mo, "network"), topicId: scalar(mo, "topicId"), sequenceNumber: scalar(mo, "sequenceNumber"),
+          consensusTimestamp: scalar(mo, "consensusTimestamp"), messageSha3_512: scalar(mo, "messageSha3_512"),
+          messageBytes: scalar(mo, "messageBytes"),
+          transaction: tx === null ? null : { transactionId: scalar(tx, "transactionId"), consensusTimestamp: scalar(tx, "consensusTimestamp") },
+        },
+      },
+      checkedClaims: strings(raw, "checkedClaims", 8),
+      uncheckedClaims: strings(raw, "uncheckedClaims", 16),
+      limitations: strings(raw, "limitations", 16),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function operationCapability(o: unknown): { supported: unknown; reasonCode: unknown } {
   return { supported: scalar(o, "supported"), reasonCode: scalar(o, "reasonCode") };
 }
@@ -174,8 +252,11 @@ function networkCapability(o: unknown) {
 
 // The capabilities outcome (S:84, R:54): injected build identity, the client's own Capabilities in its construction
 // order, tool states in list order, derived from those capabilities, and the closed limits object. Null when the client
-// value has another shape.
-export function projectCapabilities(identity: unknown, rawClient: unknown): Outcome | null {
+// value has another shape. With `observation`, the networks on which publication observation is enabled, it is the
+// handle contract's v5 value instead: the same members, the verify tool available, and what observation is bound to.
+export function projectCapabilities(
+  identity: unknown, rawClient: unknown, observation: { readonly [N in Network]: boolean } | null = null,
+): Outcome | null {
   try {
     const c = member(rawClient, "client");
     const n = member(rawClient, "networks");
@@ -186,9 +267,18 @@ export function projectCapabilities(identity: unknown, rawClient: unknown): Outc
     const anywhere = (op: "search" | "resolve"): boolean => (
       networks.testnet.operations[op].supported === true || networks.mainnet.operations[op].supported === true
     );
+    const observes = (n: Network): { supported: boolean; reasonCode: string | null } => (
+      observation?.[n] === true ? { supported: true, reasonCode: null } : { supported: false, reasonCode: "not_qualified" }
+    );
+    const observing = observation === null ? {} : {
+      observation: {
+        mode: OBSERVATION_MODE, verifier: { ...VERIFIER }, networks: { testnet: observes("testnet"), mainnet: observes("mainnet") },
+        handles: { ...HANDLE_LIMITS }, mirror: { ...MIRROR_OBSERVATION_LIMITS },
+      },
+    };
     return {
       kind: "capabilities",
-      capabilitiesVersion: CAPABILITIES_VERSION,
+      capabilitiesVersion: observation === null ? CAPABILITIES_VERSION : CAPABILITIES_VERSION_V5,
       server: { name: scalar(identity, "name"), version: scalar(identity, "version") },
       client: {
         schemaVersion: scalar(rawClient, "schemaVersion"),
@@ -204,7 +294,8 @@ export function projectCapabilities(identity: unknown, rawClient: unknown): Outc
           datasetKeyMaxUnits: scalar(l, "datasetKeyMaxUnits"),
         },
       },
-      tools: toolStates(anywhere("search"), anywhere("resolve")).map((t) => ({ name: t.name, state: t.state })),
+      tools: toolStates(anywhere("search"), anywhere("resolve"), observation !== null).map((t) => ({ name: t.name, state: t.state })),
+      ...observing,
       limits: { ...LIMITS },
     };
   } catch {
@@ -219,7 +310,8 @@ type Fields = Record<string, unknown>;
 export function isErrorFor(outcome: Outcome): boolean {
   const o = outcome as Fields;
   switch (o.kind) {
-    case "capabilities": case "search_results": case "publication_resolution": return false;
+    // A completed observation is a result whatever the Mirror reported: its status is in the Mirror's own block.
+    case "capabilities": case "search_results": case "publication_resolution": case "publication_observation": return false;
     case "client": return o.status !== "incomplete";
     case "source": return o.status === "unavailable" || o.reasonCode === "page_inconsistent";
     default: return true;
@@ -229,6 +321,7 @@ export function isErrorFor(outcome: Outcome): boolean {
 export function remedyFor(outcome: Outcome): Remedy {
   const o = outcome as Fields;
   if (o.kind === "invalid_input") return "fix_arguments";
+  if (o.kind === "handle") return HANDLE_REMEDY;
   if ((o.kind === "transport" || o.kind === "server") && o.retryable === true) return "retry_later";
   if (o.kind === "client") {
     if (o.status === "stale_reference") return "select_again";
@@ -272,6 +365,10 @@ function bindingsHold(tool: ToolName, envelopeNetwork: Network | null, o: Fields
   if (o.kind === "invalid_input") return envelopeNetwork === null;
   if (o.kind === "server") return envelopeNetwork === bound.network;
   if (tool === "vera.get_capabilities") return envelopeNetwork === null && bound.network === null;
+  // Nothing of a resolution accompanies a handle that names none, nor a deadline that passed on a handle call: either
+  // would tell a caller whether the handle exists.
+  if (o.kind === "handle") return envelopeNetwork === null && bound.network === null;
+  if (tool === "vera.verify_public_evidence" && o.kind === "transport") return envelopeNetwork === null && bound.network === null;
   if (envelopeNetwork === null || envelopeNetwork !== bound.network) return false;
   if (o.kind === "transport") {
     return o.failure === "http_unavailable" || TRANSPORT_FAILURES[o.failure as keyof typeof TRANSPORT_FAILURES] === o.retryable;
@@ -305,16 +402,34 @@ function bindingsHold(tool: ToolName, envelopeNetwork: Network | null, o: Fields
     if (p.network !== envelopeNetwork || p.entityId !== bound.datasetVersionId) return false;
     return p.messageId === `${String(p.sequenceNumber)}@${String(p.topicId)}`;
   }
+  if (o.kind === "publication_observation") {
+    const r = o.ref as Fields;
+    const p = ((o.explorer as Fields).observation as Fields).publication as Fields;
+    const m = o.mirror as Fields;
+    const seen = m.observation as Fields | null;
+    // The resolution the handle was issued for, and no other: `bound` is that snapshot's identity.
+    if (r.network !== envelopeNetwork || r.datasetKey !== bound.datasetKey || r.datasetVersionId !== bound.datasetVersionId) return false;
+    if (p.network !== envelopeNetwork || p.entityId !== bound.datasetVersionId) return false;
+    if (p.messageId !== `${String(p.sequenceNumber)}@${String(p.topicId)}`) return false;
+    // The Mirror's facts are of exactly Explorer's locator, and a transaction is reported exactly when one was named.
+    if (seen !== null) {
+      if (seen.network !== envelopeNetwork || seen.topicId !== p.topicId || seen.sequenceNumber !== p.sequenceNumber) return false;
+      if ((seen.transaction === null) !== (p.transactionId === null)) return false;
+    }
+    const claims = seen === null ? 3 : seen.transaction === null ? 5 : 6;
+    return (m.status === "resolved") === (seen !== null) && (o.checkedClaims as unknown[]).length === claims;
+  }
   return true;
 }
 
 // ---- Envelope and result ----
 
-function tryBuild(tool: ToolName, bound: RequestBinding, outcome: Outcome, schema: JsonSchema): ToolResult | null {
+function tryBuild(tool: ToolName, bound: RequestBinding, outcome: Outcome, contract: Contract): ToolResult | null {
   try {
+    const schema = contract.schemas[tool];
     const network = outcome.kind === "invalid_input" ? null : bound.network;
     const structuredContent: Envelope = {
-      schemaVersion: RESULT_SCHEMA_VERSION, tool, network, outcome, remedy: remedyFor(outcome),
+      schemaVersion: contract.version, tool, network, outcome, remedy: remedyFor(outcome),
     };
     if (!conforms(schema, structuredContent)) return null;
     if (!bindingsHold(tool, network, outcome as Fields, bound)) return null;
@@ -330,17 +445,18 @@ function tryBuild(tool: ToolName, bound: RequestBinding, outcome: Outcome, schem
 
 // The result for one outcome. A value that fails its schema or bindings is replaced by a fresh server/internal_error
 // and never exposed. Null only when that replacement fails too; the caller then answers with fixed RPC -32603 (R:72).
-export function buildResult(tool: ToolName, bound: RequestBinding, outcome: Outcome): ToolResult | null {
-  const schema = OUTPUT_SCHEMAS[tool];
-  return tryBuild(tool, bound, outcome, schema) ?? tryBuild(tool, bound, serverOutcome("internal_error"), schema);
+export function buildResult(tool: ToolName, bound: RequestBinding, outcome: Outcome, contract: Contract = RELEASE_CONTRACT): ToolResult | null {
+  return tryBuild(tool, bound, outcome, contract) ?? tryBuild(tool, bound, serverOutcome("internal_error"), contract);
 }
 
 export const resultBytes = (result: ToolResult): number => utf8Bytes(JSON.stringify(result));
 
 // The fixed replacement for a result that does not fit the outbound bound. Never truncated JSON (R:87).
 export function tooLargeResult(result: ToolResult): ToolResult | null {
-  const { tool, network } = result.structuredContent;
-  return buildResult(tool, { ...UNBOUND, network }, serverOutcome("response_too_large"));
+  const { tool, network, schemaVersion } = result.structuredContent;
+  // Under the contract the result was built for, so the replacement carries the same version.
+  const contract = schemaVersion === HANDLE_CONTRACT.version ? HANDLE_CONTRACT : RELEASE_CONTRACT;
+  return buildResult(tool, { ...UNBOUND, network }, serverOutcome("response_too_large"), contract);
 }
 
 // result when both representations fit maxBytes, else the replacement, else null (still too large: fail closed).

@@ -39,11 +39,12 @@ export interface ToolState {
 
 // Capability metadata only. A read tool is `available` once its operation is qualified on at least one network; which
 // one is under `client.networks`. `not_qualified` is never a call outcome (R:60).
-export const toolStates = (search: boolean, resolve: boolean): readonly ToolState[] => deepFreeze([
+// `observe` is true only under the handle contract below, where publication observation is enabled on a network.
+export const toolStates = (search: boolean, resolve: boolean, observe = false): readonly ToolState[] => deepFreeze([
   { name: "vera.get_capabilities", state: "available" },
   { name: "vera.search_public_evidence", state: search ? "available" : "not_qualified" },
   { name: "vera.resolve_public_evidence", state: resolve ? "available" : "not_qualified" },
-  { name: "vera.verify_public_evidence", state: "unsupported" },
+  { name: "vera.verify_public_evidence", state: observe ? "available" : "unsupported" },
   { name: "vera.build_verification_report", state: "unsupported" },
 ]);
 
@@ -156,7 +157,9 @@ export const SERVER_STATUSES = deepFreeze({ busy: true, rate_limited: true, resp
 export type ServerStatus = keyof typeof SERVER_STATUSES;
 
 export const REMEDIES = Object.freeze(["fix_arguments", "retry_later", "select_again", "await_qualification", "none"] as const);
-export type Remedy = (typeof REMEDIES)[number];
+// The handle contract adds one: resolve the reference again for a new handle.
+export const HANDLE_REMEDY = "resolve_again";
+export type Remedy = (typeof REMEDIES)[number] | typeof HANDLE_REMEDY;
 
 export const VERIFY_MISSING = Object.freeze(["qualified_verifier_release", "qualified_network"] as const);
 export const REPORT_MISSING = Object.freeze(["native_observation_report_profile"] as const);
@@ -193,31 +196,37 @@ const SEARCH_RESULTS = obj({
   limitations: lit([...SEARCH_LIMITATIONS]),
 });
 
-const PUBLICATION_RESOLUTION = obj({
-  kind: lit("publication_resolution"),
-  observation: obj({
-    kind: lit("publication_observation"),
-    source: lit("explorer"),
-    mode: lit("active_version_snapshot"),
-    ref: REF,
-    datasetId: { type: "string", pattern: UUID_PATTERN },
-    version: { type: "integer", minimum: 1, maximum: 2147483647 },
-    datasetFingerprint: { type: "string", pattern: HEX512_PATTERN },
-    manifestHash: { type: ["string", "null"], pattern: HEX512_PATTERN },
-    publication: obj({
-      network: NETWORK,
-      entityKind: lit("dataset_version"),
-      entityId: { type: "string", pattern: UUID_PATTERN },
-      topicId: { type: "string", maxLength: 64, pattern: "^0\\.0\\.[1-9][0-9]*$" },
-      sequenceNumber: { type: "integer", minimum: 1, maximum: 9007199254740991 },
-      messageId: { type: "string", maxLength: 96, pattern: "^[1-9][0-9]*@0\\.0\\.[1-9][0-9]*$" },
-      transactionId: { type: ["string", "null"], maxLength: 256, pattern: "^0\\.0\\.[0-9]+[@-][0-9]{1,12}[.-][0-9]{1,9}$" },
-    }),
-    check: lit(NOT_INDEPENDENTLY_CHECKED),
-    uncheckedClaims: lit([...UNCHECKED_CLAIMS]),
-    limitations: lit([...RESOLUTION_LIMITATIONS]),
-  }),
+const TOPIC_ID = { type: "string", maxLength: 64, pattern: "^0\\.0\\.[1-9][0-9]*$" };
+const SEQUENCE_NUMBER = { type: "integer", minimum: 1, maximum: 9007199254740991 };
+const DATASET_ID = { type: "string", pattern: UUID_PATTERN };
+const DATASET_VERSION = { type: "integer", minimum: 1, maximum: 2147483647 };
+const FINGERPRINT = { type: "string", pattern: HEX512_PATTERN };
+const MANIFEST_HASH = { type: ["string", "null"], pattern: HEX512_PATTERN };
+// A message locator bound to one Dataset version.
+const VERSION_PUBLICATION = obj({
+  network: NETWORK,
+  entityKind: lit("dataset_version"),
+  entityId: { type: "string", pattern: UUID_PATTERN },
+  topicId: TOPIC_ID,
+  sequenceNumber: SEQUENCE_NUMBER,
+  messageId: { type: "string", maxLength: 96, pattern: "^[1-9][0-9]*@0\\.0\\.[1-9][0-9]*$" },
+  transactionId: { type: ["string", "null"], maxLength: 256, pattern: "^0\\.0\\.[0-9]+[@-][0-9]{1,12}[.-][0-9]{1,9}$" },
 });
+const RESOLUTION_OBSERVATION = obj({
+  kind: lit("publication_observation"),
+  source: lit("explorer"),
+  mode: lit("active_version_snapshot"),
+  ref: REF,
+  datasetId: DATASET_ID,
+  version: DATASET_VERSION,
+  datasetFingerprint: FINGERPRINT,
+  manifestHash: MANIFEST_HASH,
+  publication: VERSION_PUBLICATION,
+  check: lit(NOT_INDEPENDENTLY_CHECKED),
+  uncheckedClaims: lit([...UNCHECKED_CLAIMS]),
+  limitations: lit([...RESOLUTION_LIMITATIONS]),
+});
+const PUBLICATION_RESOLUTION = obj({ kind: lit("publication_resolution"), observation: RESOLUTION_OBSERVATION });
 
 const clientBranch = (status: string, reasons: readonly string[], missing: readonly string[]): JsonSchema => obj({
   kind: lit("client"), status: lit(status), reasonCode: oneOfValues(reasons), missing: lit([...missing]),
@@ -313,13 +322,16 @@ const CAPABILITIES = obj({
   limits: lit(LIMITS),
 });
 
-const envelope = (tool: ToolName, network: JsonSchema, outcomes: readonly JsonSchema[], remedies: readonly Remedy[]): JsonSchema => obj({
-  schemaVersion: lit(RESULT_SCHEMA_VERSION),
+const envelopeOf = (version: string) => (
+  tool: ToolName, network: JsonSchema, outcomes: readonly JsonSchema[], remedies: readonly Remedy[],
+): JsonSchema => obj({
+  schemaVersion: lit(version),
   tool: lit(tool),
   network,
   outcome: { oneOf: [...outcomes] },
   remedy: oneOfValues(remedies),
 });
+const envelope = envelopeOf(RESULT_SCHEMA_VERSION);
 const CALL_NETWORK = oneOfValues([...NETWORKS, null]);
 
 // One closed output schema per tool, restricted to that tool's own outcomes (R:70). Tools 4 and 5 are provisional (R#4).
@@ -343,6 +355,188 @@ export const OUTPUT_SCHEMAS: { readonly [T in ToolName]: JsonSchema } = deepFree
     ["fix_arguments", "retry_later", "await_qualification", "none"],
   ),
   "vera.build_verification_report": envelope(
+    "vera.build_verification_report", CALL_NETWORK, [REPORT_UNSUPPORTED, REF_INVALID, ...LOCAL_SERVER],
+    ["fix_arguments", "retry_later", "await_qualification", "none"],
+  ),
+});
+
+// ---- The handle contract: resolution handles and publication observation ----
+//
+// A second, separately versioned set of result schemas. A core serves it only when publication observation is enabled for
+// a network, which the release build never does (tools.ts OBSERVATION): there every schema above applies unchanged. Under
+// it resolve returns a resolutionHandle, and verify takes one and returns Explorer's assertion and the Mirror's
+// observation as two separate blocks. The other tools change in nothing but the version they carry.
+
+export const RESULT_SCHEMA_VERSION_V2 = "va.evidence-mcp.result.v2";
+export const CAPABILITIES_VERSION_V5 = "va.evidence-mcp.capabilities.v5";
+export const OBSERVATION_MODE = "publication_observation";
+// The pinned verifier release whose Mirror resolver observes. A test pins it to package.json.
+export const VERIFIER = deepFreeze({ name: "@veraanchor/verifier", version: "0.5.1" } as const);
+
+// One handle: 32 random bytes as 43 base64url characters. Any text of this form is admissible; anything else is an
+// invalid argument.
+export const HANDLE_RANDOM_BYTES = 32;
+export const HANDLE_PATTERN = "^[A-Za-z0-9_-]{43}$";
+// Fixed lifetime from issuance, never extended, and the two bounds on what one instance retains (05:40).
+export const HANDLE_LIMITS = deepFreeze({ ttlMs: 300000, maxEntries: 256, maxBytes: 16777216 } as const);
+// The Mirror transport's own limits, restated for capabilities. A test pins them to mirrorTransport.ts.
+export const MIRROR_OBSERVATION_LIMITS = deepFreeze({
+  maxGetsPerCall: 4, concurrentReads: 2, readTimeoutMs: 3000, responseBytes: 1048576, operationBytes: 2621440,
+} as const);
+
+// Literal copies of the client's closed tables, as above; a test pins them to the client source.
+export const CHECKED_CLAIMS = Object.freeze([
+  "explorer_key_network", "explorer_active_version", "explorer_publication_reference",
+  "mirror_message_locator", "mirror_message_digest_length_timestamp", "mirror_transaction_success",
+] as const);
+export const OBSERVATION_LIMITATIONS = Object.freeze([
+  "explorer_claims_only", "mirror_locator_only", "origin_unauthenticated", "freshness_unknown", "no_evidence_replay",
+  "no_policy_authority",
+] as const);
+export const MIRROR_REASONS = deepFreeze({
+  conflict: ["MIRROR_MESSAGE_SCOPE_MISMATCH", "MIRROR_TRANSACTION_FAILED"],
+  unavailable: [
+    "MIRROR_TRANSPORT_UNAVAILABLE", "MIRROR_RATE_LIMITED", "MIRROR_HTTP_UNAVAILABLE", "MIRROR_RESPONSE_TOO_LARGE",
+    "MIRROR_RESPONSE_INVALID", "MIRROR_MESSAGE_NOT_FOUND", "MIRROR_MESSAGE_REASSEMBLY_UNAVAILABLE",
+    "MIRROR_MESSAGE_TOO_LARGE", "MIRROR_REFERENCE_INVALID", "MIRROR_TRANSACTION_NOT_FOUND",
+  ],
+} as const);
+// Why this server stopped an observation itself. None of these is the Mirror's answer.
+export const OBSERVER_STOPS = Object.freeze([
+  "scope_invalid", "egress_denied", "operation_limit", "verifier_failed", "inconsistent_result",
+] as const);
+export type ObserverStop = (typeof OBSERVER_STOPS)[number];
+
+export const VERIFY_INPUT_SCHEMA: JsonSchema = deepFreeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["resolutionHandle", "mode"],
+  properties: {
+    resolutionHandle: { type: "string", pattern: HANDLE_PATTERN },
+    mode: { const: OBSERVATION_MODE },
+  },
+});
+
+export const UTC_INSTANT_PATTERN = "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$";
+const UTC_INSTANT = { type: "string", pattern: UTC_INSTANT_PATTERN };
+const CONSENSUS_TIMESTAMP_PATTERN = "^[0-9]{1,12}\\.[0-9]{1,9}$";
+
+// Null when observation is not enabled for the network or the instance could not retain another resolution.
+const PUBLICATION_RESOLUTION_V2 = obj({
+  kind: lit("publication_resolution"),
+  observation: RESOLUTION_OBSERVATION,
+  resolutionHandle: { type: ["string", "null"], pattern: HANDLE_PATTERN },
+});
+
+// What Explorer asserted when the handle's resolution was read, with the time this server received it.
+const EXPLORER_ASSERTION = obj({
+  source: lit("explorer"),
+  status: lit("resolved"),
+  reasonCode: lit(null),
+  receivedAt: UTC_INSTANT,
+  check: lit(NOT_INDEPENDENTLY_CHECKED),
+  observation: obj({
+    datasetId: DATASET_ID,
+    version: DATASET_VERSION,
+    datasetFingerprint: FINGERPRINT,
+    manifestHash: MANIFEST_HASH,
+    publication: VERSION_PUBLICATION,
+  }),
+});
+// What the Mirror reported in this call, under the verifier's own status and reason code. Never the message itself.
+const mirrorBranch = (status: string, reasonCode: JsonSchema, observation: JsonSchema): JsonSchema => obj({
+  source: lit("mirror"), status: lit(status), reasonCode, receivedAt: UTC_INSTANT, observation,
+});
+const MIRROR_OBSERVATION = {
+  oneOf: [
+    mirrorBranch("resolved", lit(null), obj({
+      network: NETWORK,
+      topicId: TOPIC_ID,
+      sequenceNumber: SEQUENCE_NUMBER,
+      consensusTimestamp: { type: "string", pattern: CONSENSUS_TIMESTAMP_PATTERN },
+      messageSha3_512: { type: "string", pattern: HEX512_PATTERN },
+      messageBytes: { type: "integer", minimum: 1, maximum: 1048576 },
+      transaction: {
+        oneOf: [
+          lit(null),
+          obj({
+            transactionId: { type: "string", pattern: "^0\\.0\\.[0-9]+@[0-9]{1,12}\\.[0-9]{9}$" },
+            consensusTimestamp: { type: ["string", "null"], pattern: CONSENSUS_TIMESTAMP_PATTERN },
+          }),
+        ],
+      },
+    })),
+    mirrorBranch("unavailable", oneOfValues(MIRROR_REASONS.unavailable), lit(null)),
+    mirrorBranch("conflict", oneOfValues(MIRROR_REASONS.conflict), lit(null)),
+  ],
+};
+// Explorer's three claims always; the Mirror's two when it resolved; the transaction's when one was looked up.
+const CHECKED_CLAIM_LISTS = [3, 5, 6].map((n) => CHECKED_CLAIMS.slice(0, n));
+const PUBLICATION_OBSERVATION = obj({
+  kind: lit("publication_observation"),
+  mode: lit(OBSERVATION_MODE),
+  ref: REF,
+  explorer: EXPLORER_ASSERTION,
+  mirror: MIRROR_OBSERVATION,
+  checkedClaims: oneOfValues(CHECKED_CLAIM_LISTS),
+  uncheckedClaims: lit([...UNCHECKED_CLAIMS]),
+  limitations: lit([...OBSERVATION_LIMITATIONS]),
+});
+
+// One outcome for every handle that names no live resolution here: unknown, expired, evicted, of another instance.
+const HANDLE_EXPIRED = obj({ kind: lit("handle"), status: lit("handle_expired") });
+const OBSERVER_STOPPED = obj({
+  kind: lit("observer"), status: lit("stopped"), reasonCode: oneOfValues(OBSERVER_STOPS), retryable: lit(false),
+});
+const VERIFY_DEADLINE = obj({ kind: lit("transport"), failure: lit("deadline_exceeded"), retryable: lit(true) });
+const VERIFY_INVALID = invalidInput(
+  ["input_unreadable", "unknown_field", "missing_field", "wrong_type", "handle_invalid", "mode_invalid"],
+  [null, "resolutionHandle", "mode"],
+);
+
+const OBSERVATION_CAPABILITY = obj({
+  mode: lit(OBSERVATION_MODE),
+  verifier: lit(VERIFIER),
+  networks: obj({
+    testnet: { oneOf: [NETWORK_OPERATION(true), NETWORK_OPERATION(false)] },
+    mainnet: { oneOf: [NETWORK_OPERATION(true), NETWORK_OPERATION(false)] },
+  }),
+  handles: lit(HANDLE_LIMITS),
+  mirror: lit(MIRROR_OBSERVATION_LIMITS),
+});
+// The nested client value is still the client's own: it has no observe operation, and says so.
+const CAPABILITIES_V5 = obj({
+  kind: lit("capabilities"),
+  capabilitiesVersion: lit(CAPABILITIES_VERSION_V5),
+  server: obj({ name: lit(SERVER_NAME), version: { type: "string", maxLength: 64, pattern: SERVER_VERSION_PATTERN } }),
+  client: CLIENT_CAPABILITIES,
+  tools: oneOfValues([toolStates(false, true, true), toolStates(true, true, true)]),
+  observation: OBSERVATION_CAPABILITY,
+  limits: lit(LIMITS),
+});
+
+const envelopeV2 = envelopeOf(RESULT_SCHEMA_VERSION_V2);
+export const OBSERVATION_OUTPUT_SCHEMAS: { readonly [T in ToolName]: JsonSchema } = deepFreeze({
+  "vera.get_capabilities": envelopeV2(
+    "vera.get_capabilities", lit(null), [CAPABILITIES_V5, EMPTY_INVALID, ...LOCAL_SERVER], ["fix_arguments", "retry_later", "none"],
+  ),
+  "vera.search_public_evidence": envelopeV2(
+    "vera.search_public_evidence", CALL_NETWORK,
+    [SEARCH_RESULTS, DENIED, ...SEARCH_SOURCE, ...transportBranches([]), SEARCH_INVALID, ...READ_SERVER],
+    ["fix_arguments", "retry_later", "await_qualification", "none"],
+  ),
+  "vera.resolve_public_evidence": envelopeV2(
+    "vera.resolve_public_evidence", CALL_NETWORK,
+    [PUBLICATION_RESOLUTION_V2, DENIED, INCOMPLETE, STALE, ...RESOLVE_SOURCE, ...transportBranches(["list_unavailable"]), REF_INVALID,
+      ...READ_SERVER],
+    ["fix_arguments", "retry_later", "select_again", "await_qualification", "none"],
+  ),
+  "vera.verify_public_evidence": envelopeV2(
+    "vera.verify_public_evidence", CALL_NETWORK,
+    [PUBLICATION_OBSERVATION, HANDLE_EXPIRED, OBSERVER_STOPPED, VERIFY_DEADLINE, VERIFY_INVALID, ...READ_SERVER],
+    ["fix_arguments", "retry_later", HANDLE_REMEDY, "none"],
+  ),
+  "vera.build_verification_report": envelopeV2(
     "vera.build_verification_report", CALL_NETWORK, [REPORT_UNSUPPORTED, REF_INVALID, ...LOCAL_SERVER],
     ["fix_arguments", "retry_later", "await_qualification", "none"],
   ),

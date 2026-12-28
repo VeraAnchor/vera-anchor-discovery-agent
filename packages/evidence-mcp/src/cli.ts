@@ -49,6 +49,7 @@ if (refusal !== null) {
           rootCertificates: () => rootCertificates,
         },
         utcNow: () => new Date().toISOString(),
+        randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
       }, life);
     }
   } catch {

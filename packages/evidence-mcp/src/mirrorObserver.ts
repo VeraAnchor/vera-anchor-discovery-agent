@@ -106,7 +106,12 @@ export function toOutcome(out: HederaPublicationObservationV1, { ref, publicatio
   };
 }
 
-export function createMirrorObserver(deps: MirrorTransportDeps): PublicationObservationResolver {
+// The client's resolver, which a caller with a time limit of its own may also tell when that began.
+export interface MirrorObserver extends PublicationObservationResolver {
+  observe(request: PublicationObservationRequest, signal: AbortSignal, since?: number): Promise<MirrorSourceOutcome>;
+}
+
+export function createMirrorObserver(deps: MirrorTransportDeps): MirrorObserver {
   const transport = createMirrorTransport(deps);
   const { scheduler } = deps;
 
@@ -135,13 +140,17 @@ export function createMirrorObserver(deps: MirrorTransportDeps): PublicationObse
     }
   }
 
-  async function observe(request: PublicationObservationRequest, signal: AbortSignal): Promise<MirrorSourceOutcome> {
+  // `since` is when the caller's own operation began, on the same clock. The ten seconds then run from there, so that no read
+  // starts after the caller's time is over, however late its timer is. It can only shorten the time: a start later than this
+  // call counts as this call, and one that is not a clock reading leaves none.
+  async function observe(request: PublicationObservationRequest, signal: AbortSignal, since?: number): Promise<MirrorSourceOutcome> {
     if (signal.aborted) throw new MirrorObservationError("cancelled");
     const scope = readScope(request);
     if (scope === null) throw new MirrorObservationError("scope_invalid");
     if ("status" in scope) return scope;
     let startedAt: number;
     try { startedAt = scheduler.now(); } catch { startedAt = Number.NaN; }
+    if (since !== undefined) startedAt = typeof since === "number" ? Math.min(since, startedAt) : Number.NaN;
     const within: Budget = { startedAt, budgetMs: LIMITS.deadlineMs };
     // Decides the call without waiting for the verifier, and stops its reads. The reads have the same limit themselves: between
     // two of them nothing here is asked, and a late timer would let the next one start. The caller's own budget, which

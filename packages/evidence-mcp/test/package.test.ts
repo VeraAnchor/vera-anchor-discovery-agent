@@ -51,12 +51,20 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
   assert.equal(typeof tools.createGatedCore, "function");
   assert.equal("createGatedCore" in entry, false);
   assert.equal(JSON.stringify(entry.QUALIFIED), '{"testnet":{"search":true,"resolve":true},"mainnet":{"search":true,"resolve":true}}');
+  // Publication observation is off in the release build, and neither its flags, the handle contract's tool list nor the
+  // handle store can be reached from the package.
+  assert.equal(JSON.stringify(tools.OBSERVATION), '{"testnet":false,"mainnet":false}');
+  assert.equal(Object.isFrozen(tools.OBSERVATION), true);
+  for (const name of ["OBSERVATION", "OBSERVATION_TOOLS", "createHandleStore"]) assert.equal(name in entry, false, name);
+  // The executable's secure random source for handles is the platform's, named once.
+  assert.equal(readFileSync(at("../src/cli.ts"), "utf8").split("crypto.getRandomValues(new Uint8Array(n))").length - 1, 1);
+  assert.equal(readFileSync(at("../package.json"), "utf8").includes(`"@veraanchor/verifier": "${schemas.VERIFIER.version}"`), true);
 });
 
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["address.ts", "admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "mirrorObserver.ts", "mirrorTransport.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts", "transportNode.ts"]);
+  assert.deepEqual(files, ["address.ts", "admission.ts", "cli.ts", "frames.ts", "handles.ts", "index.ts", "lifecycle.ts", "mirrorObserver.ts", "mirrorTransport.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts", "transportNode.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
@@ -98,7 +106,7 @@ test("source imports only its own modules and names no ambient capability", () =
   }
 });
 
-test("the entry's import graph is its own six modules: no SDK, adapter, transport or executable is loaded through it", () => {
+test("the entry's import graph is its own seven modules: no SDK, adapter, transport or executable is loaded through it", () => {
   // Static closure over relative imports. The test above shows that no source file but cli.ts has a dynamic import.
   const dir = at("../src/");
   const closure = (entry: string): string[] => {
@@ -111,7 +119,9 @@ test("the entry's import graph is its own six modules: no SDK, adapter, transpor
     visit(entry);
     return [...seen].sort();
   };
-  assert.deepEqual(closure("index.ts"), ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  assert.deepEqual(closure("index.ts"), ["admission.ts", "frames.ts", "handles.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  // The handle store is host-neutral: it reaches the schema constants and nothing else.
+  assert.deepEqual(closure("handles.ts"), ["handles.ts", "schemas.ts"]);
   assert.equal(closure("sdkServer.ts").includes("index.ts"), false);
   // Nothing imports the executable, and what it loads before its start-up checks is free of packages.
   for (const f of readdirSync(dir)) assert.equal(f !== "cli.ts" && closure(f).includes("cli.ts"), false, f);
@@ -139,7 +149,7 @@ test("the entry's import graph is its own six modules: no SDK, adapter, transpor
     return JSON.parse(r.stdout) as { seen: string[]; added: number };
   };
   const entry = load("index.ts");
-  assert.deepEqual([...new Set(entry.seen.map((u) => u.slice(u.lastIndexOf("/") + 1)))].sort(), ["admission.ts", "frames.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
+  assert.deepEqual([...new Set(entry.seen.map((u) => u.slice(u.lastIndexOf("/") + 1)))].sort(), ["admission.ts", "frames.ts", "handles.ts", "index.ts", "project.ts", "schemas.ts", "tools.ts"]);
   assert.equal(entry.seen.some((u) => u.includes("node_modules") || u.startsWith("node:")), false);
   assert.equal(entry.added, 0);
   const adapter = load("sdkServer.ts");
