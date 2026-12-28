@@ -1,5 +1,5 @@
 // Test-only: a TLS server on loopback, and a NodeHttp that sends the transport's connection there instead of to the public
-// address it checked. Everything else the transport asks of Node is passed on unchanged. The two self-signed
+// address it checked. Everything else the transport asks of Node is passed on unchanged. The self-signed
 // certificates and their keys exist for these tests alone and are trusted by nothing.
 import { createServer } from "node:https";
 import type { Server, ServerOptions } from "node:https";
@@ -17,6 +17,12 @@ export const RIGHT_NAME = Object.freeze({
 export const OTHER_NAME = Object.freeze({
   key: pem("PRIVATE KEY", "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgyVV2fgXAclAtb5kJFsXqYqAhyZqEzQCGE1ituzrOADKhRANCAATh13PqC7oodGq+tbT06GKAfs9MPZZUzImlIguvuWwZaxE3vepBGPzPYjPK9URBaYx8j/1X3JaLC+AjW6P1wqID"),
   cert: pem("CERTIFICATE", "MIIBvTCCAWOgAwIBAgIUfXXuvJvxuzC3fktqD8MFCR/6FmcwCgYIKoZIzj0EAwIwJjEkMCIGA1UEAwwbdmVyYS1ldmlkZW5jZS1tY3AgdGVzdCBvbmx5MCAXDTI2MTIyNjE2MDcwMFoYDzIxMjYxMjAyMTYwNzAwWjAmMSQwIgYDVQQDDBt2ZXJhLWV2aWRlbmNlLW1jcCB0ZXN0IG9ubHkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATh13PqC7oodGq+tbT06GKAfs9MPZZUzImlIguvuWwZaxE3vepBGPzPYjPK9URBaYx8j/1X3JaLC+AjW6P1wqIDo20wazAdBgNVHQ4EFgQUHr5oBPdjodJp7POYuV3rb+owMXIwHwYDVR0jBBgwFoAUHr5oBPdjodJp7POYuV3rb+owMXIwDwYDVR0TAQH/BAUwAwEB/zAYBgNVHREEETAPgg1vdGhlci5pbnZhbGlkMAoGCCqGSM49BAMCA0gAMEUCIQCDF1ilH8it/EJEEbkPZmTi0yOxlcB85laUzM1FrmmcwgIgF2E9Ik8P+S+/VzZ+uaDWO3SuAxpnn/ZLOLwI7YIYEsY="),
+});
+
+// For both Hedera Mirror hosts.
+export const MIRROR_NAMES = Object.freeze({
+  key: pem("PRIVATE KEY", "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0RHEUwzGhzcz8ykz3fPRXRxPF8lErZqt65+plUbyLWKhRANCAAQ441vw7EBkF78a2EK6CSHgAnwRI++CyirlquOpfpvKflhjkWCMkSAfYRYBEoZ6zW7lNbQg+zzYOf2LprZFPtvs"),
+  cert: pem("CERTIFICATE", "MIIB9DCCAZugAwIBAgIUCdIo4XxV35NvLO7r0W7KaGT+qGMwCgYIKoZIzj0EAwIwJjEkMCIGA1UEAwwbdmVyYS1ldmlkZW5jZS1tY3AgdGVzdCBvbmx5MCAXDTI2MTIyODE1MDMxOFoYDzIxMjYxMjA0MTUwMzE4WjAmMSQwIgYDVQQDDBt2ZXJhLWV2aWRlbmNlLW1jcCB0ZXN0IG9ubHkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ441vw7EBkF78a2EK6CSHgAnwRI++CyirlquOpfpvKflhjkWCMkSAfYRYBEoZ6zW7lNbQg+zzYOf2LprZFPtvso4GkMIGhMB0GA1UdDgQWBBRSIGfTEuHNfxsdqPYMPZzo3btyJTAfBgNVHSMEGDAWgBRSIGfTEuHNfxsdqPYMPZzo3btyJTAPBgNVHRMBAf8EBTADAQH/ME4GA1UdEQRHMEWCHXRlc3RuZXQubWlycm9ybm9kZS5oZWRlcmEuY29tgiRtYWlubmV0LXB1YmxpYy5taXJyb3Jub2RlLmhlZGVyYS5jb20wCgYIKoZIzj0EAwIDRwAwRAIgehwIF9HwCt4WnR5AAXerBscUyOBxP2ni4JRtY4AW8sICIAQh/k0XrNOIgtWn8ePZb14Wr0cklQsCR3723tN6JxUZ"),
 });
 
 export interface LocalServer {

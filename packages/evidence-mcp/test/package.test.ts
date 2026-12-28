@@ -56,7 +56,7 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
 test("source imports only its own modules and names no ambient capability", () => {
   const dir = at("../src/");
   const files = readdirSync(dir).sort();
-  assert.deepEqual(files, ["address.ts", "admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts", "transportNode.ts"]);
+  assert.deepEqual(files, ["address.ts", "admission.ts", "cli.ts", "frames.ts", "index.ts", "lifecycle.ts", "mirrorObserver.ts", "mirrorTransport.ts", "project.ts", "schemas.ts", "sdkServer.ts", "serve.ts", "stdio.ts", "stdioReader.ts", "stdioWriter.ts", "tools.ts", "transportNode.ts"]);
   const forbidden = [
     /from\s+["'](?!\.\/)/, /\bimport\s*\(/, /\bimport\s+["']/, /\brequire\s*\(/, /\bprocess\b/, /\bconsole\b/, /\bfetch\s*\(/,
     /\bsetTimeout\b/, /\bsetInterval\b/, /\bsetImmediate\b/, /\bDate\b/, /\bperformance\b/, /Math\.random/, /\bWebSocket\b/, /\beval\b/,
@@ -65,11 +65,15 @@ test("source imports only its own modules and names no ambient capability", () =
   // - The SDK adapter imports the pinned SDK's main entry, once for values and once for types.
   // - The executable's composition imports the SDK's stdio entry and the Evidence Client, once each.
   // - The Explorer transport imports the Evidence Client's request rules, once for values and once for types.
+  // - The Mirror transport and observer import the Evidence Client likewise. The observer alone imports the published
+  //   verifier, its Dataset entry only.
   // - The executable alone uses the process, timers and clocks, and loads the composition and Node's DNS, HTTPS and TLS
   //   modules by one dynamic import each, after its start-up checks.
   const SDK_IMPORT = 'from "@modelcontextprotocol/server";';
   const SERVE_IMPORTS: [string, Record<string, number>][] = [
-    ['from "@modelcontextprotocol/server/stdio";', { "serve.ts": 1 }], ['from "@veraanchor/evidence-client";', { "serve.ts": 1, "transportNode.ts": 2 }],
+    ['from "@modelcontextprotocol/server/stdio";', { "serve.ts": 1 }],
+    ['from "@veraanchor/evidence-client";', { "serve.ts": 1, "transportNode.ts": 2, "mirrorTransport.ts": 2, "mirrorObserver.ts": 2 }],
+    ['from "@veraanchor/verifier/dataset";', { "mirrorObserver.ts": 2 }],
   ];
   const CLI_TYPES = 'import type { Agent as HttpsAgent } from "node:https";';
   const CLI_LOADS = ['await import("./serve.ts")', 'await import("node:dns/promises")', 'await import("node:https")', 'await import("node:tls")'];
@@ -113,6 +117,10 @@ test("the entry's import graph is its own six modules: no SDK, adapter, transpor
   for (const f of readdirSync(dir)) assert.equal(f !== "cli.ts" && closure(f).includes("cli.ts"), false, f);
   for (const f of ["sdkServer.ts", "serve.ts", "transportNode.ts"]) assert.equal(closure("cli.ts").includes(f), false, f);
   assert.equal(closure("serve.ts").includes("transportNode.ts"), true);
+  // The Mirror observer is not wired: no other module reaches it or its transport, the executable's composition included.
+  const mirror = ["mirrorObserver.ts", "mirrorTransport.ts"];
+  for (const f of readdirSync(dir)) if (!mirror.includes(f)) assert.deepEqual(closure(f).filter((x) => mirror.includes(x)), [], f);
+  assert.deepEqual(closure("mirrorObserver.ts").filter((x) => mirror.includes(x)), mirror);
 
   // At run time, in a fresh child with an empty environment: every module resolved while the entry loads. The same
   // probe on the adapter is the positive control.
@@ -148,7 +156,7 @@ test("the live check is not a test file, is not packed and refuses to run withou
   }
 });
 
-test("the manifest is private, ESM, dist-only, with one bin, two exactly pinned dependencies and no lifecycle scripts", () => {
+test("the manifest is private, ESM, dist-only, with one bin, three exactly pinned dependencies and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
   assert.equal(pkg.version, "0.0.0");
@@ -157,9 +165,9 @@ test("the manifest is private, ESM, dist-only, with one bin, two exactly pinned 
   assert.deepEqual(pkg.exports, { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } });
   assert.deepEqual(pkg.files, ["dist"]);
   assert.deepEqual(pkg.engines, { node: "^24.0.0" });
-  // Exactly the MCP SDK server package at its qualified version and this repository's Evidence Client: no range, no
-  // third runtime package.
-  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.0.0" });
+  // Exactly the MCP SDK server package and the published verifier at their qualified versions, and this repository's
+  // Evidence Client: no range, no fourth runtime package.
+  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.0.0", "@veraanchor/verifier": "0.5.1" });
   const client = JSON.parse(readFileSync(at("../../evidence-client/package.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual([client.name, client.version, client.dependencies], ["@veraanchor/evidence-client", "0.0.0", undefined]);
   // One executable, which is not an export: it can be run but not imported by path.

@@ -27,7 +27,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
-    "@veraanchor/evidence-client": "0.0.0"
+    "@veraanchor/evidence-client": "0.0.0",
+    "@veraanchor/verifier": "0.5.1"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

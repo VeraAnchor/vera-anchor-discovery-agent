@@ -66,16 +66,20 @@ continues, and the SDK's text is never shown.
   `@modelcontextprotocol/server` over that transport. See "MCP SDK adapter" below.
 - An internal Explorer transport (`src/transportNode.ts` and `src/address.ts`, not exported): one bounded HTTPS GET to the
   fixed Explorer origin. See "Explorer transport" below.
+- An internal Mirror transport and observer (`src/mirrorTransport.ts` and `src/mirrorObserver.ts`, not exported): the published
+  verifier's message check over bounded reads. **Nothing in the server uses them.** See "Mirror transport and observer" below.
 - The executable `vera-evidence-mcp`: `src/cli.ts` (process, start-up checks and Node's network modules),
   `src/lifecycle.ts` (signals, exit codes, shutdown grace) and `src/serve.ts` (production composition). None is exported.
 
 The core takes the Evidence Client, its two parsers, the build identity and the scheduler through structural interfaces.
-Only `src/serve.ts` and `src/transportNode.ts` import the client. Importing the entry starts nothing: no timer, I/O or output, and no server.
+Only `src/serve.ts`, `src/transportNode.ts` and the two Mirror modules import the client. Importing the entry starts nothing: no
+timer, I/O or output, and no server.
 
-There are two runtime dependencies, both pinned exactly: `@veraanchor/evidence-client` 0.0.0 from this repository, which has
-none of its own, and `@modelcontextprotocol/server` 2.6.0. The latter brings `@modelcontextprotocol/core` 2.6.0, `zod`
-and `@opentelemetry/api`; the repository lockfile holds them at 4.6.7 and 1.9.1, but an install without a lockfile takes
-the newest versions the SDK's ranges allow. Only `src/sdkServer.ts` and `src/serve.ts` import the SDK, and the entry loads
+There are three runtime dependencies, all pinned exactly: `@veraanchor/evidence-client` 0.0.0 from this repository, which has
+none of its own, `@veraanchor/verifier` 0.5.1, and `@modelcontextprotocol/server` 2.6.0. The verifier brings `@noble/hashes`
+2.5.0, which it does not load on Node. Only `src/mirrorObserver.ts` imports the verifier, so it is installed with the server
+and not loaded by it. The SDK brings `@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`; the repository
+lockfile holds them at 4.6.7 and 1.9.1, but an install without a lockfile takes the newest versions the SDK's ranges allow. Only `src/sdkServer.ts` and `src/serve.ts` import the SDK, and the entry loads
 neither. The OpenTelemetry package is an API surface the SDK depends on: this package collects no telemetry, registers
 no exporter and sends nothing anywhere.
 
@@ -90,6 +94,8 @@ no exporter and sends nothing anywhere.
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
 | Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Search and resolve were each run against the public Explorer on both networks before they were enabled, never both enabled in one process |
+| Mirror transport and observer (internal modules) | implemented, not wired. Tested offline with synthetic replies and the published verifier. Never run against a real Mirror |
+| Verification and reports | not implemented |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -123,6 +129,33 @@ node test/live/explorer.ts testnet resolve <datasetKey> <datasetVersionId>
 
 It qualifies the one named operation in its own child process only. It needs a direct connection to the internet, and the
 packages installed as for the tests.
+
+## Mirror transport and observer (internal, not reachable)
+
+`createMirrorObserver({ net, scheduler, onRetryAfter, mayRead })` fills the Evidence Client's publication-observation slot:
+`observe({ ref, publication }, signal)`. It has the published verifier read one Hedera message and returns the verifier's own
+status and code. No tool, flag or argument leads to it, and `verify` still returns `unsupported`.
+
+- **What it says:** that the message at one network, topic and sequence number has this SHA3-512 digest, length and consensus
+  time, according to the Mirror. Not that the message is about the Dataset, nor that any manifest hash or fingerprint is right.
+  A successful transaction is a separate fact and is not tied to the message. The message itself is never returned.
+- **What is not read:** anything but a message of exactly the named Dataset version. A Dataset-only publication or one without a
+  message locator is `not_attempted`. A publication that contradicts its reference is refused.
+- **Requests:** at most four GETs to the network's fixed Mirror host, each URL once: the message, a chunk window on either side of
+  its own timestamp, and the named transaction. At most two at a time. Address, TLS, header, redirect and connection rules are
+  those of the Explorer transport, over the same code. There is no `Age` rule.
+- **Limits:** 1,048,576 bytes and 3,000 ms for a read, 2,621,440 bytes and 10,000 ms for an observation. Nothing is retried. After
+  the first reply that cannot lead to an observation nothing more is sent. A 429 is reported through `onRetryAfter`, and `mayRead`
+  is asked before each GET.
+- **Stopping:** a cancellation or the deadline rejects at once, stops live reads and allows no further one. The verifier has no
+  signal of its own; its late result is dropped. Every read also has the observation's own limit and tests it by the clock before
+  each lookup and connection, so a timer that a busy process delivers late lets nothing start.
+- **Malformed replies:** the verifier converts some values before it checks them, and keeps one of several copies of a row. A
+  sequence, chunk or group number with a fraction, a transaction ID that is not text, and copies of a chunk that disagree on
+  its group or total are therefore withheld from it. Its answer is `MIRROR_RESPONSE_INVALID`.
+- **Errors:** what the Mirror did is an outcome. What was decided here is a rejection with a fixed `code` and is never given as the
+  Mirror's answer: `cancelled`, `deadline_exceeded`, `scope_invalid`, `egress_denied`, `operation_limit`, `rate_limited`,
+  `verifier_failed` or `inconsistent_result`.
 
 ## Stdio transport (internal)
 
@@ -242,6 +275,8 @@ Requires Node 24 and the repository's locked development dependencies. From the 
   `src/` and `test/` with the Node declarations. Tests and typecheck read the client's source and need no build of it.
 - `npm run build -w @veraanchor/evidence-mcp`: writes JavaScript and declarations for `src/` to `dist/`. It needs the
   client's own `dist/`, so build `@veraanchor/evidence-client` first.
+
+All three need the locked `@veraanchor/verifier` installed.
 
 **Build before you pack.** `dist/` is ignored by Git and nothing builds it automatically: there are no install, prepare or
 pack hooks. `npm pack` without a build produces a tarball with no code. The build does not remove old files, so delete

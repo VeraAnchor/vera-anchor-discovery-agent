@@ -1,6 +1,7 @@
 // The production Explorer transport: one bounded HTTPS GET to the fixed Explorer origin per request (05 rows 3-13, 53, 58,
 // 59). Internal. Node's DNS, TLS and HTTP come in through NodeHttp, which cli.ts fills in, so this module names no host API.
 // The client keeps its own gates on status, media type, encoding, JSON and network, and its ten-second deadline.
+// createHttpsGet is the read itself. mirrorTransport.ts, which nothing in the server uses yet, shares it.
 //
 // Outcomes: a response, one of the client's closed failure names, or a rejection with a fixed error. The client reports a
 // rejection as `transport_failed`; it stands for a reply that breaks this transport's own rules and has no name there.
@@ -73,8 +74,8 @@ export interface TransportDeps {
 // ---- Fixed policy ----
 
 const HOST = new URL(EXPLORER_API_ORIGIN).hostname;
-const HEADERS: Readonly<Record<string, string>> = Object.freeze({
-  "Host": HOST, "Accept": "application/json", "Accept-Encoding": "identity", "Cache-Control": "no-cache", "User-Agent": SERVER_NAME,
+const headersFor = (host: string): Record<string, string> => ({
+  "Host": host, "Accept": "application/json", "Accept-Encoding": "identity", "Cache-Control": "no-cache", "User-Agent": SERVER_NAME,
 });
 const MAX_HEADER_BYTES = 16_384;
 // How long one checked address may take to accept before the next is tried instead, inside the request's own limit.
@@ -116,9 +117,12 @@ function admittedPath(request: ExplorerHttpRequest): string | null {
 interface Address { readonly address: string; readonly family: 4 | 6 }
 
 // Every A and AAAA record, or a failure. One address that is not public refuses the whole answer.
-async function resolvePublic(resolver: Resolver): Promise<Address[] | "address_denied" | "connection_failed"> {
+// `over` is asked right before each of the two lookups: making the resolver, or starting the first lookup, may have taken
+// the time that was left. A lookup it refuses is not started.
+async function resolvePublic(resolver: Resolver, host: string, over: () => boolean): Promise<Address[] | "address_denied" | "connection_failed"> {
   const records = async (read: () => Promise<string[]>): Promise<string[]> => {
     try {
+      if (over()) throw new Error();
       return await read();
     } catch (error) {
       // No records of this kind is an answer. Any other failure leaves the set unknown.
@@ -127,7 +131,7 @@ async function resolvePublic(resolver: Resolver): Promise<Address[] | "address_d
     }
   };
   try {
-    const [v4, v6] = await Promise.all([records(() => resolver.resolve4(HOST)), records(() => resolver.resolve6(HOST))]);
+    const [v4, v6] = await Promise.all([records(() => resolver.resolve4(host)), records(() => resolver.resolve6(host))]);
     if (!v4.every(isPublicIPv4) || !v6.every(isPublicIPv6)) return "address_denied";
     const all = [...v4.map((address) => ({ address, family: 4 as const })), ...v6.map((address) => ({ address, family: 6 as const }))];
     return all.length === 0 ? "connection_failed" : all;
@@ -144,7 +148,7 @@ function inTurn(found: readonly Address[]): Address[] {
   return found.flatMap((_, i) => [v4[i], v6[i]]).filter((a) => a !== undefined);
 }
 
-type Pairs = readonly (readonly [string, string])[];
+export type Pairs = readonly (readonly [string, string])[];
 const pairsOf = (raw: readonly string[]): [string, string][] => {
   const pairs: [string, string][] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) pairs.push([raw[i] ?? "", raw[i + 1] ?? ""]);
@@ -159,7 +163,7 @@ const withoutOws = (text: string): string => {
   while (to > from && blank(to - 1)) to--;
   return text.slice(from, to);
 };
-const valuesOf = (headers: Pairs, name: string): string[] => headers.filter(([n]) => n.toLowerCase() === name).map(([, v]) => withoutOws(v));
+export const valuesOf = (headers: Pairs, name: string): string[] => headers.filter(([n]) => n.toLowerCase() === name).map(([, v]) => withoutOws(v));
 // Decimal digits and nothing else, leading zeros included, with an exact value.
 const wholeSeconds = (text: string | undefined): number | null => {
   const seconds = text !== undefined && /^[0-9]+$/.test(text) ? Number(text) : Number.NaN;
@@ -194,24 +198,44 @@ function pauseMs(headers: Pairs): number {
 
 // ---- One request ----
 
-const failure = (name: ExplorerHttpTransportFailure): ExplorerHttpResponse => ({ kind: "failure", failure: name });
+// What one read may do. The caller has already decided that this host and path are allowed.
+export interface HttpsRead {
+  readonly host: string;
+  readonly path: string;
+  readonly maxResponseBytes: number;
+  readonly timeoutMs: number;
+  // Asked once, for a 200 with no content coding, before its body is read. False refuses the reply.
+  readonly accepts: (headers: Pairs) => boolean;
+  // Asked for every piece of the body, with its size, after the limit above. False ends the read as too_large.
+  readonly take?: (bytes: number) => boolean;
+  // The time of the whole operation this read is part of, on the same clock. Whichever limit comes first ends the read.
+  readonly within?: Budget;
+}
+export interface Budget { readonly startedAt: number; readonly budgetMs: number }
+export type HttpsReply =
+  // Any status. The body is empty unless the status is 200.
+  | { readonly kind: "response"; readonly status: number; readonly headers: Pairs; readonly body: Uint8Array<ArrayBuffer> }
+  | { readonly kind: "failure"; readonly failure: "cancelled" | "timeout" | "too_large" | "address_denied" | "tls_failed" | "connection_failed" }
+  // The reply broke this module's own rules, or the host faulted. Nothing of either is kept.
+  | { readonly kind: "refused" };
 
-export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: TransportDeps): ExplorerHttpTransport {
-  function send(request: ExplorerHttpRequest, signal: AbortSignal): Promise<ExplorerHttpResponse> {
-    const path = admittedPath(request);
-    if (path === null) return Promise.resolve(failure("origin_denied"));
+// One bounded GET, shared by the Explorer and the Mirror transport. The returned promise never rejects.
+export function createHttpsGet({ net, scheduler, onRetryAfter }: TransportDeps): (read: HttpsRead, signal: AbortSignal) => Promise<HttpsReply> {
+  type Failure = Extract<HttpsReply, { kind: "failure" }>["failure"];
+  const failure = (name: Failure): HttpsReply => ({ kind: "failure", failure: name });
+
+  return ({ host, path, maxResponseBytes, timeoutMs, accepts, take, within }, signal) => {
     if (signal.aborted) return Promise.resolve(failure("cancelled"));
-    const { operation, url, maxResponseBytes, timeoutMs } = request;
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       // Everything this request holds, released together the moment its outcome is known: the abort listener, the timer,
       // pending lookups, the socket and its agent. Whatever the host still reports afterwards finds it settled.
       let settled = false;
       // Elapsed time decides, not the order in which the host gets round to its callbacks: whatever is handled at or after
       // the limit is a timeout, even with the timer still queued. A clock that cannot be read leaves no time.
       const clock = (): number => { try { return scheduler.now(); } catch { return Number.NaN; } };
-      const startedAt = clock();
-      const expired = (): boolean => !withinBudget(clock(), startedAt, timeoutMs);
+      const limits: Budget[] = [{ startedAt: clock(), budgetMs: timeoutMs }, ...(within === undefined ? [] : [within])];
+      const expired = (): boolean => { const now = clock(); return !limits.every((b) => withinBudget(now, b.startedAt, b.budgetMs)); };
       const held: (() => void)[] = [];
       const settle = (finish: () => void): void => {
         if (settled) return;
@@ -224,9 +248,9 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
       const hold = (release: () => void): void => { if (settled) release(); else held.push(release); };
       // Every outcome but a cancellation, which counts at any time, passes the time check here.
       const finish = (outcome: () => void): void => { settle(() => { if (expired()) resolve(failure("timeout")); else outcome(); }); };
-      const done = (value: ExplorerHttpResponse): void => { finish(() => { resolve(value); }); };
-      const fail = (name: ExplorerHttpTransportFailure): void => { done(failure(name)); };
-      const refuse = (): void => { finish(() => { reject(new Error("explorer_reply_refused")); }); };
+      const done = (value: HttpsReply): void => { finish(() => { resolve(value); }); };
+      const fail = (name: Failure): void => { done(failure(name)); };
+      const refuse = (): void => { done({ kind: "refused" }); };
       // Host callbacks run on no caller's stack: an exception there would end the process. None does any work once the
       // time is over.
       const guarded = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A): void => {
@@ -238,20 +262,20 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
       function receive(response: IncomingResponse): void {
         const status = response.statusCode ?? 0;
         const headers = pairsOf(response.rawHeaders);
-        const respond = (body: Uint8Array): void => { done({ kind: "response", status, headers, body, finalUrl: url, redirected: false }); };
+        const respond = (body: Uint8Array<ArrayBuffer>): void => { done({ kind: "response", status, headers, body }); };
         if (status !== 200) {
-          // A redirect is never followed and an error body is never read: the client decides from the status.
+          // A redirect is never followed and an error body is never read: the caller decides from the status.
           respond(new Uint8Array(0));
           return;
         }
-        if (!isIdentity(headers) || !isFresh(headers, operation)) { refuse(); return; }
+        if (!isIdentity(headers) || !accepts(headers)) { refuse(); return; }
         if (valuesOf(headers, "content-length").some((v) => Number(v) > maxResponseBytes)) { fail("too_large"); return; }
         const chunks: Uint8Array[] = [];
         let size = 0;
         response.on("data", guarded((chunk) => {
           if (!(chunk instanceof Uint8Array)) throw new TypeError();
           size += chunk.byteLength;
-          if (size > maxResponseBytes) { chunks.length = 0; fail("too_large"); return; }
+          if (size > maxResponseBytes || take?.(chunk.byteLength) === false) { chunks.length = 0; fail("too_large"); return; }
           chunks.push(chunk);
         }));
         response.on("end", guarded(() => {
@@ -268,8 +292,8 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
       // Tries the first address, and the others after it for as long as none accepts and time is left. Node can go through a
       // list by itself, but when an attempt fails while it is being started, Node starts the next in the same turn and
       // nothing can stop it. So each address has a request of its own, one at a time. A request is written only once its
-      // connection is made, and from then on no other address is tried: Explorer gets one GET at most.
-      function connect(addresses: readonly Address[], target: string): void {
+      // connection is made, and from then on no other address is tried: the host gets one GET at most.
+      function connect(addresses: readonly Address[]): void {
         const { address, family } = addresses[0] as Address;
         const others = addresses.slice(1);
         // What this attempt holds, released when the next address takes over or the outcome is known.
@@ -286,14 +310,14 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
           if (phase !== "connect" || others.length === 0) { fail("connection_failed"); return; }
           over = true;
           drop();
-          connect(others, target);
+          connect(others);
         };
         // One agent for one connection: nothing is kept alive, resumed or shared, and no proxy setting reaches it.
         const agent = net.agent({ keepAlive: false, maxCachedSessions: 0 });
         own(() => { agent.destroy(); });
         const pause = (ms: number): void => { try { onRetryAfter(ms); } catch { /* the reply is judged all the same */ } };
         const options: RequestOptions = {
-          protocol: "https:", host: HOST, port: 443, method: "GET", path: target, headers: { ...HEADERS }, agent,
+          protocol: "https:", host, port: 443, method: "GET", path, headers: headersFor(host), agent,
           // The checked address is the only one this connection can use: the name is not looked up again.
           // Node asks inside request() and connects as soon as it has the answer. It is given once request() has returned:
           // a connection that fails at once, as without a route, would otherwise make request() throw and leave a socket
@@ -305,7 +329,7 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
             }));
           },
           autoSelectFamily: false,
-          servername: HOST, ca: [...net.rootCertificates()], rejectUnauthorized: true, minVersion: "TLSv1.2",
+          servername: host, ca: [...net.rootCertificates()], rejectUnauthorized: true, minVersion: "TLSv1.2",
           maxHeaderSize: MAX_HEADER_BYTES, insecureHTTPParser: false,
         };
         if (expired()) { fail("timeout"); return; }
@@ -313,7 +337,7 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
           answered = true;
           // Also keeps a late stream error from becoming an unhandled one.
           response.on("error", () => { fail("connection_failed"); });
-          // Ahead of every other rule, the time limit included: Explorer has said it, whatever is wrong with the reply.
+          // Ahead of every other rule, the time limit included: the host has said it, whatever is wrong with the reply.
           if (response.statusCode === 429) pause(pauseMs(pairsOf(response.rawHeaders)));
           mine(receive)(response);
         });
@@ -352,21 +376,39 @@ export function createExplorerHttpTransport({ net, scheduler, onRetryAfter }: Tr
         // The timer only wakes the time check. A host may deliver it early: it is then set again for what is left.
         let timer: unknown;
         const arm: () => void = guarded(() => {
-          const left = timeoutMs - (clock() - startedAt);
+          const now = clock();
+          const left = Math.min(...limits.map((b) => b.budgetMs - (now - b.startedAt)));
           if (left > 0) timer = scheduler.set(arm, Math.ceil(left));
           else fail("timeout");
         });
         arm();
         if (settled) return;
         hold(() => { scheduler.clear(timer); });
+        if (expired()) { fail("timeout"); return; }
         const resolver = net.resolver();
         hold(() => { resolver.cancel(); });
-        resolvePublic(resolver).then(guarded((found) => {
+        // No lookup once the outcome is known or the time is over, which ends the read and cancels a lookup already begun.
+        const over = (): boolean => { if (!settled && expired()) fail("timeout"); return settled; };
+        resolvePublic(resolver, host, over).then(guarded((found) => {
           if (typeof found === "string") fail(found);
-          else connect(inTurn(found), path);
+          else connect(inTurn(found));
         }), refuse);
       })();
     });
+  };
+}
+
+// ---- Explorer ----
+
+export function createExplorerHttpTransport(deps: TransportDeps): ExplorerHttpTransport {
+  const get = createHttpsGet(deps);
+  async function send(request: ExplorerHttpRequest, signal: AbortSignal): Promise<ExplorerHttpResponse> {
+    const path = admittedPath(request);
+    if (path === null) return { kind: "failure", failure: "origin_denied" };
+    const { operation, url, maxResponseBytes, timeoutMs } = request;
+    const r = await get({ host: HOST, path, maxResponseBytes, timeoutMs, accepts: (headers) => isFresh(headers, operation) }, signal);
+    if (r.kind === "refused") throw new Error("explorer_reply_refused");
+    return r.kind === "failure" ? r : { ...r, finalUrl: url, redirected: false };
   }
   return Object.freeze({ send });
 }
