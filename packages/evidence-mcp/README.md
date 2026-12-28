@@ -1,10 +1,10 @@
 # @veraanchor/evidence-mcp (private, 0.0.0)
 
 A public, read-only, Dataset-first evidence MCP: the local stdio server `vera-evidence-mcp` and its core. It needs no
-account, credentials or configuration. **Dataset search is enabled on testnet and mainnet** and reads the public Vera
-Anchor Explorer. Its results are unchecked discovery candidates. Resolve is refused on both networks, and verification
-and reports are unsupported. Not published: it is installed from locally built tarballs. Not yet tested with third-party
-MCP clients.
+account, credentials or configuration. **Dataset search and resolve are enabled on testnet and mainnet** and read the public
+Vera Anchor Explorer. Search returns unchecked discovery candidates; resolve returns an unchecked observation of one exact
+Dataset version. Neither is verification: verification and reports are unsupported. Not published: it is installed from
+locally built tarballs. Not yet tested with third-party MCP clients.
 
 ## Install and run
 
@@ -89,7 +89,7 @@ no exporter and sends nothing anywhere.
 | Stdio transport (internal module) | implemented, tested offline and over real pipes |
 | MCP SDK adapter (internal module) | implemented, tested offline against SDK 2.6.0, in process and over real pipes |
 | Executable and process lifecycle | implemented, tested offline on Linux, from source and as an installed package |
-| Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Search was run against the public Explorer on both networks before it was enabled; resolve never was |
+| Node transport for Explorer reads (internal module) | implemented, tested offline with fakes and over real TLS on loopback. Search and resolve were each run against the public Explorer on both networks before they were enabled, never both enabled in one process |
 
 A transport must test `signal.aborted`. The downstream abort reason is the string `call_ended`, not an `AbortError`, so a
 check on an error name misses it.
@@ -202,25 +202,36 @@ Known limits, both inherited from the transport's backpressure:
 | | testnet | mainnet |
 |---|---|---|
 | Search | enabled | enabled |
-| Resolve | `not_qualified` | `not_qualified` |
+| Resolve | enabled | enabled |
 
 - **Search:** one request, to the network the caller names. No network is assumed, and none is tried in place of another.
-- **Resolve:** returns `denied` / `operation_disabled` on both networks without calling the client.
+- **Resolve:** one request, for the exact network, Dataset key and version UUID the caller names. Explorer serves only the
+  active version, so an earlier one cannot be resolved. No other network, version or publication is used in its place.
+
+  | Explorer reports | Outcome |
+  |---|---|
+  | The named version, active and enabled, with its own publication | `publication_resolution`, always `not_independently_checked` |
+  | A disabled Dataset, or one that is not public | `denied` / `public_scope_denied` |
+  | Another active version | `stale_reference` / `active_version_changed`. The newer version is not named: search again |
+  | The named version, but no usable publication of its own | `incomplete`, with the reason |
+  | No `is_disabled` value | `unavailable` / `enabled_state_unavailable`. The value is never assumed |
+
+  A refusal carries no publication facts and no other identity.
+- **Tested how:** successful resolution was observed on the public Explorer on both networks. The disabled and superseded
+  cases were tested offline with synthetic replies only, because no such public Dataset was available.
 - **Flags:** constants in the source; no argument, variable or file changes them. `capabilitiesVersion` changes with them
-  and is now `va.evidence-mcp.capabilities.v3`.
+  and is now `va.evidence-mcp.capabilities.v4`.
 - **Operations:** search and resolve are qualified separately on each network, and a call for one that is off sends
   nothing. `vera.get_capabilities` states each one under `client.networks.<network>.operations`. A tool's `state` there is
   `available` once its operation is qualified on at least one network. The server does not start if the client and the
   gate disagree on any of the four.
-- **Resolve is blocked upstream:** Explorer's Dataset detail does not state `is_disabled`. Until it does, resolve would
-  answer `unavailable` / `enabled_state_unavailable`. The value is never assumed.
 - **Verification and reports:** unsupported. Both tools validate the reference, then return an explicit `unsupported`
   outcome and perform no check.
 
 ## Assurance limits
 
-Search results are unchecked discovery candidates. Resolution, once qualified, restates what Explorer reports about one
-exact Dataset version. Neither is verification, and no output says so. Explorer data is Explorer's claim.
+Search results are unchecked discovery candidates. Resolution restates what Explorer reports about one exact Dataset
+version. Neither is verification, and no output says so. Explorer data is Explorer's claim.
 
 ## Develop
 

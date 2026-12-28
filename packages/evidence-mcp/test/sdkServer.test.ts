@@ -24,6 +24,7 @@ const NAMES = T.TOOLS.map((t) => t.name);
 const [CAPS, SEARCH, RESOLVE, VERIFY, REPORT] = NAMES as [ToolName, ToolName, ToolName, ToolName, ToolName];
 const OFF: T.QualificationFlags = { testnet: { search: false, resolve: false }, mainnet: { search: false, resolve: false } };
 const ON: T.QualificationFlags = { testnet: { search: true, resolve: true }, mainnet: { search: false, resolve: false } };
+const SEARCH_ONLY: T.QualificationFlags = { testnet: { search: true, resolve: false }, mainnet: { search: true, resolve: false } };
 // The frozen descriptors without the core-only flag, built here independently of the adapter's own mapping.
 const LISTING = JSON.stringify(T.TOOLS.map(({ provisional: _provisional, ...wire }) => wire));
 
@@ -85,7 +86,7 @@ function fixtureClient(networks: Record<string, boolean> | T.QualificationFlags,
       send: async (req: C.ExplorerHttpRequest) => {
         io.sends++;
         return {
-          kind: "response", status, body: new TextEncoder().encode(JSON.stringify(req.url.includes("q=") ? page(req.network) : DETAIL)),
+          kind: "response", status, body: new TextEncoder().encode(JSON.stringify(req.url.includes("q=") ? page(req.network) : { ...DETAIL, hedera_network: req.network })),
           finalUrl: req.url, redirected: false, headers: [["content-type", "application/json"], ["x-hedera-network", req.network]],
         };
       },
@@ -489,7 +490,7 @@ const RELEASE_CALLS: [ToolName, unknown][] = [
   [SEARCH, query({ SECRET_KEY: 1 })], [RESOLVE, ref({ datasetKey: "a..b" })], [VERIFY, ref({ datasetKey: "metrics" })], [REPORT, {}],
 ];
 
-test("release flags: all five tools give the core's own bytes in both eras, and only a valid search calls the client", async () => {
+test("release flags: all five tools give the core's own bytes in both eras, and only a valid search or resolve calls the client", async () => {
   const io = { sends: -1 };
   const f = fixtureClient(T.QUALIFIED);
   const plain = core(f.client, STILL);
@@ -505,22 +506,22 @@ test("release flags: all five tools give the core's own bytes in both eras, and 
     assert.deepEqual(Object.keys(x.result).sort(), era === "modern" ? ["_meta", "content", "isError", "resultType", "structuredContent"] : ["content", "isError", "structuredContent"]);
     assert.equal(JSON.stringify(x).includes("SECRET"), false);
   });
-  // The two valid searches and nothing else: once each in the last era, and once each per era for the comparison.
-  assert.equal(io.sends, 2);
-  assert.equal(f.io.sends, 4);
+  // The two valid searches, the two valid references and nothing else: once each in the last era, and once each per era
+  // for the comparison.
+  assert.equal(io.sends, 4);
+  assert.equal(f.io.sends, 8);
 });
 
-test("release flags: search answers on the network it names; resolve, verify and report are refused without a send", async () => {
+test("release flags: search and resolve answer on the network they name; verify and report are refused without a send", async () => {
   const io = { sends: -1 };
   const r = rig({ core: releaseCore(io) });
   const networks = ["testnet", "mainnet"] as const;
   r.write(...networks.flatMap((network) => [
-    modern(`resolve ${network}`, "tools/call", { name: RESOLVE, arguments: ref({ network }) }), modern(`verify ${network}`, "tools/call", { name: VERIFY, arguments: ref({ network }) }),
+    modern(`verify ${network}`, "tools/call", { name: VERIFY, arguments: ref({ network }) }),
     modern(`report ${network}`, "tools/call", { name: REPORT, arguments: ref({ network }) }),
   ]));
   await turns();
   for (const network of networks) {
-    assert.deepEqual(outcome(r.by(`resolve ${network}`)), { kind: "client", status: "denied", reasonCode: "operation_disabled", missing: [] });
     assert.equal(outcome(r.by(`verify ${network}`)).reasonCode, "operation_unsupported");
     assert.equal(outcome(r.by(`report ${network}`)).reasonCode, "report_unavailable");
   }
@@ -535,6 +536,16 @@ test("release flags: search answers on the network it names; resolve, verify and
     assert.deepEqual([kind, candidates.length, candidates[0].ref.network, check], ["search_results", 1, network, "not_independently_checked"]);
   }
   assert.equal(io.sends, 2);
+  // The reference each search returned, sent back as it came.
+  r.write(...networks.map((network) => modern(`resolve ${network}`, "tools/call", { name: RESOLVE, arguments: outcome(r.by(network)).candidates[0].ref })));
+  await turns();
+  for (const network of networks) {
+    const x = r.by(`resolve ${network}`) as Frame;
+    assert.deepEqual([x.result.isError, x.result.structuredContent.network, outcome(x).kind], [false, network, "publication_resolution"]);
+    const { ref: resolved, publication, check } = outcome(x).observation;
+    assert.deepEqual([resolved, publication.network, publication.entityId, check], [ref({ network }), network, V, "not_independently_checked"]);
+  }
+  assert.equal(io.sends, 4);
   await r.done();
 });
 
@@ -1285,7 +1296,9 @@ test("intake deadline: 10,000 ms late is refused without dispatch, token, timer 
 
 test("intake deadline: a late local or blocked call is still answered normally", async () => {
   let go!: () => void;
-  const r = rig({ core: releaseCore(), delayFactory: new Promise<void>((x) => { go = x; }) });
+  // Production blocks no read any more, so the blocked call needs a gate with resolve off.
+  const f = fixtureClient(SEARCH_ONLY);
+  const r = rig({ core: (k) => core(f.client, k, SEARCH_ONLY), delayFactory: new Promise<void>((x) => { go = x; }) });
   r.write(capabilities(1), modern(2, "tools/call", { name: RESOLVE, arguments: ref() }));
   await turns();
   r.clock.advance(20000);
@@ -1293,6 +1306,7 @@ test("intake deadline: a late local or blocked call is still answered normally",
   await turns();
   assert.equal(outcome(r.by(1)).kind, "capabilities");
   assert.equal(outcome(r.by(2)).reasonCode, "operation_disabled");
+  assert.equal(f.io.sends, 0);
   await r.done();
 });
 

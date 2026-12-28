@@ -230,10 +230,10 @@ test("descriptors are deeply frozen and the listing is byte-stable", () => {
   assert.equal(JSON.stringify(release().core.tools), before);
 });
 
-test("production flags: search on both networks and nothing else, and the flags cannot be changed", () => {
-  assert.equal(JSON.stringify(T.QUALIFIED), '{"testnet":{"search":true,"resolve":false},"mainnet":{"search":true,"resolve":false}}');
-  assert.throws(() => { (T.QUALIFIED.testnet as { resolve: boolean }).resolve = true; }, TypeError);
-  assert.throws(() => { (T.QUALIFIED as { mainnet: unknown }).mainnet = { search: true, resolve: true }; }, TypeError);
+test("production flags: search and resolve on both networks, and the flags cannot be changed", () => {
+  assert.equal(JSON.stringify(T.QUALIFIED), '{"testnet":{"search":true,"resolve":true},"mainnet":{"search":true,"resolve":true}}');
+  assert.throws(() => { (T.QUALIFIED.testnet as { resolve: boolean }).resolve = false; }, TypeError);
+  assert.throws(() => { (T.QUALIFIED as { mainnet: unknown }).mainnet = { search: false, resolve: false }; }, TypeError);
 });
 
 // ---- Construction ----
@@ -336,7 +336,7 @@ test("get_capabilities: pinned bytes, both networks not qualified, local only", 
   const r = disabled();
   const o = await run(r.core, CAPS, {});
   assert.equal(text(o), envelope(CAPS, null,
-    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v3","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v4","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
     + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
     + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
     + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
@@ -433,21 +433,21 @@ test("not_qualified is capability metadata only and never a call outcome", async
   assert.ok(text(await run(r.core, CAPS)).includes("not_qualified"));
 });
 
-// ---- Production state: search on both networks, nothing else ----
+// ---- Production state: search and resolve on both networks, nothing else ----
 
 test("production capabilities: pinned bytes, and exactly the four production gates", async () => {
   const r = release();
   const o = await run(r.core, CAPS, {});
-  const operations = '{"search":{"supported":true,"reasonCode":null},"resolve":{"supported":false,"reasonCode":"not_qualified"}}';
+  const operations = '{"search":{"supported":true,"reasonCode":null},"resolve":{"supported":true,"reasonCode":null}}';
   assert.equal(text(o), envelope(CAPS, null,
-    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v3","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
+    '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v4","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
     + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
     + `"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":true,"reasonCode":null,"operations":${operations}},`
     + `"mainnet":{"enabled":true,"reasonCode":null,"operations":${operations}}},"operations":{"observe":{"supported":false,"reasonCode":"not_implemented"},`
     + '"report":{"supported":false,"reasonCode":"not_implemented"}},"reports":{"supported":false,"reasonCode":"report_unavailable",'
     + '"missing":["native_observation_report_profile"]},"limits":{"searchLimitMin":1,"searchLimitMax":20,"searchLimitDefault":10,'
     + '"queryMaxUnits":128,"datasetKeyMaxUnits":256}},"tools":[{"name":"vera.get_capabilities","state":"available"},'
-    + '{"name":"vera.search_public_evidence","state":"available"},{"name":"vera.resolve_public_evidence","state":"not_qualified"},'
+    + '{"name":"vera.search_public_evidence","state":"available"},{"name":"vera.resolve_public_evidence","state":"available"},'
     + '{"name":"vera.verify_public_evidence","state":"unsupported"},{"name":"vera.build_verification_report","state":"unsupported"}],'
     + `"limits":${JSON.stringify(LIMITS)}}`, "none"));
   assert.equal(r.calls.search + r.calls.resolvePublication + r.wire.requests.length + r.sched.sets, 0);
@@ -489,26 +489,202 @@ test("production search never changes network: a reply for the other one is a co
   }
 });
 
-test("production: resolve, verify, report and invalid searches ask Explorer nothing, on either network", async () => {
+test("production: verify, report, invalid searches and invalid references ask Explorer nothing, on either network", async () => {
   const r = release();
   for (const network of ["testnet", "mainnet"]) {
-    assert.equal(text(await run(r.core, RESOLVE, ref({ network }))), envelope(RESOLVE, network, OPERATION_DISABLED, "await_qualification"));
     assert.equal(text(await run(r.core, VERIFY, ref({ network }))), envelope(VERIFY, network, VERIFY_OUT, "await_qualification"));
     assert.equal(text(await run(r.core, REPORT, ref({ network }))), envelope(REPORT, network, REPORT_OUT, "await_qualification"));
     for (const bad of [{ q: "" }, { q: 1 }, { q: "a".repeat(513) }, { limit: 0 }, { limit: 21 }, { limit: "5" }, { type: "proof" }, { cursor: "x" }, { url: "https://example.com" }]) {
       const o = await run(r.core, SEARCH, search({ network, ...bad }));
       assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", JSON.stringify(bad));
     }
+    // Only an exact version UUID names a version: no latest, no number, no default.
+    for (const bad of [{ datasetVersionId: undefined }, { datasetVersionId: "latest" }, { datasetVersionId: 1 }, { datasetVersionId: V.toUpperCase() }, { datasetKey: "" }, { type: "proof" }, { version: 1 }]) {
+      const o = await run(r.core, RESOLVE, ref({ network, ...bad }));
+      assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", JSON.stringify(bad));
+    }
   }
   // The network is always named by the caller: none is assumed, corrected or tried instead.
   for (const network of [undefined, null, "", "Testnet", "mainnet ", "previewnet", ["mainnet"]]) {
-    const o = await run(r.core, SEARCH, search({ network }));
-    assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", String(network));
+    for (const [tool, args] of [[SEARCH, search({ network })], [RESOLVE, ref({ network })]] as const) {
+      const o = await run(r.core, tool, args);
+      assert.ok(o.kind === "result" && o.result.structuredContent.outcome.kind === "invalid_input", `${tool} ${String(network)}`);
+    }
   }
   assert.deepEqual(r.calls, { search: 0, resolvePublication: 0, capabilities: 0, other: [] });
   assert.deepEqual([r.wire.requests.length, r.wire.clock, r.sched.sets, r.core.admission.active()], [0, 0, 0, 0]);
   for (let i = 0; i < LIMITS.bucketCapacity; i++) assert.equal(r.core.admission.admitRead(), true);
 });
+
+const RESOLVE_GOLDEN = envelope(RESOLVE, "testnet",
+  '{"kind":"publication_resolution","observation":{"kind":"publication_observation","source":"explorer",'
+  + '"mode":"active_version_snapshot","ref":{"type":"dataset","network":"testnet","datasetKey":"demo",'
+  + `"datasetVersionId":"${V}"},"datasetId":"${D}","version":1,"datasetFingerprint":"${FP}","manifestHash":null,`
+  + `"publication":{"network":"testnet","entityKind":"dataset_version","entityId":"${V}","topicId":"0.0.123","sequenceNumber":7,`
+  + '"messageId":"7@0.0.123","transactionId":null},"check":"not_independently_checked","uncheckedClaims":["dataset_contents",'
+  + '"plaintext","ownership","scientific_validity","message_dataset_binding","transaction_message_binding",'
+  + '"consensus_authenticity","policy_approval","dataset_verification"],"limitations":["explorer_claims_only",'
+  + '"active_version_snapshot","not_historical_resolution","origin_unauthenticated","freshness_unknown","no_mirror_observation",'
+  + '"no_policy_authority"]}}', "none");
+const detailUrl = (network: string): string => `https://explorer.veraanchor.com/v1/datasets/demo?network=${network}`;
+
+test("production resolve: one GET on the network it names, pinned bytes, an unchecked observation only", async () => {
+  for (const network of ["testnet", "mainnet"]) {
+    const r = release();
+    const o = await run(r.core, RESOLVE, ref({ network }));
+    assert.equal(text(o), RESOLVE_GOLDEN.replaceAll("testnet", network));
+    assert.ok(o.kind === "result" && !o.result.isError);
+    assert.deepEqual(r.wire.requests.map((q) => [q.operation, q.method, q.network, q.url]), [["detail", "GET", network, detailUrl(network)]]);
+    assert.deepEqual(r.calls, { search: 0, resolvePublication: 1, capabilities: 0, other: [] });
+    assert.deepEqual([r.core.admission.active(), r.sched.timers.size], [0, 0]);
+  }
+});
+
+test("production: search, then resolve of the exact reference it returned, on both networks in one process", async () => {
+  const r = release();
+  const before = text(await run(r.core, CAPS));
+  const refs: Record<string, unknown>[] = [];
+  for (const network of ["testnet", "mainnet"]) {
+    const o = await run(r.core, SEARCH, search({ network }));
+    assert.equal(text(o), SEARCH_GOLDEN.replaceAll("testnet", network));
+    assert.ok(o.kind === "result");
+    refs.push(...(o.result.structuredContent.outcome.candidates as { ref: Record<string, unknown> }[]).map((c) => c.ref));
+  }
+  assert.deepEqual(refs, [ref(), ref({ network: "mainnet" })]);
+  // Both searches come first, so a resolve that followed the last network instead of its own reference would show.
+  for (const found of refs) {
+    const network = found.network as string;
+    assert.equal(text(await run(r.core, RESOLVE, found)), RESOLVE_GOLDEN.replaceAll("testnet", network));
+    // The same reference is not verified or reported on, before or after it resolved.
+    assert.equal(text(await run(r.core, VERIFY, found)), envelope(VERIFY, network, VERIFY_OUT, "await_qualification"));
+    assert.equal(text(await run(r.core, REPORT, found)), envelope(REPORT, network, REPORT_OUT, "await_qualification"));
+  }
+  assert.deepEqual(r.wire.requests.map((q) => [q.operation, q.network]), [["search", "testnet"], ["search", "mainnet"], ["detail", "testnet"], ["detail", "mainnet"]]);
+  assert.deepEqual(r.calls, { search: 2, resolvePublication: 2, capabilities: 0, other: [] });
+  assert.equal(text(await run(r.core, CAPS)), before);
+});
+
+test("production: a successful resolution cannot be represented as verification", async () => {
+  for (const network of ["testnet", "mainnet"]) {
+    const o = await run(release().core, RESOLVE, ref({ network }));
+    assert.ok(o.kind === "result");
+    const sc = o.result.structuredContent;
+    const observation = sc.outcome.observation as Record<string, unknown>;
+    const allowed = (tool: ToolName, value: unknown): boolean => conforms(OUTPUT_SCHEMAS[tool], value);
+    const withOutcome = (over: object) => ({ ...sc, outcome: { ...sc.outcome, ...over } });
+    assert.equal(allowed(RESOLVE, sc), true);
+    for (const forged of [
+      withOutcome({ observation: { ...observation, check: "verified" } }), withOutcome({ observation: { ...observation, check: "independently_checked" } }),
+      withOutcome({ observation: { ...observation, verified: true } }), withOutcome({ verified: true }), withOutcome({ kind: "verification" }),
+      withOutcome({ observation: { ...observation, uncheckedClaims: [] } }), withOutcome({ observation: { ...observation, limitations: [] } }),
+    ]) assert.equal(allowed(RESOLVE, forged), false, JSON.stringify(forged));
+    // Nor can the two unsupported tools carry it.
+    for (const tool of [VERIFY, REPORT]) assert.equal(allowed(tool, { ...sc, tool }), false, tool);
+  }
+});
+
+test("production resolve never changes network, key or enabled state: a contradicting reply is refused, and nothing else is asked", async () => {
+  const gate = (status: string, reasonCode: string): string => `{"kind":"source","source":"explorer","layer":"client_gate","status":"${status}","reasonCode":"${reasonCode}"}`;
+  for (const [network, other] of [["testnet", "mainnet"], ["mainnet", "testnet"]] as const) {
+    for (const [over, outcome] of [
+      [{ hedera_network: other }, gate("conflict", "response_network_mismatch")],
+      [{ dataset_key: "demo2" }, gate("conflict", "dataset_key_mismatch")],
+      [{ is_disabled: undefined }, gate("unavailable", "enabled_state_unavailable")],
+    ] as [Record<string, unknown>, string][]) {
+      const r = release(detail({ hedera_network: network, ...over }));
+      const o = await run(r.core, RESOLVE, ref({ network }));
+      assert.equal(text(o), envelope(RESOLVE, network, outcome, "none"));
+      assert.equal(text(o).includes(FP), false);
+      assert.deepEqual(r.wire.requests.map((q) => q.url), [detailUrl(network)]);
+    }
+  }
+});
+
+// One public Dataset with two published versions, as Explorer serves it: only the active one, with its own facts. Every
+// fact differs between the versions, so that a leak names its source.
+const HISTORY = [
+  { id: V, version: 1, fp: "a".repeat(128), mh: "c".repeat(128), topic: "0.0.7101", seq: "4101", tx: "0.0.901@1700000001.000000001" },
+  { id: V2, version: 2, fp: "b".repeat(128), mh: "d".repeat(128), topic: "0.0.7202", seq: "4202", tx: "0.0.902@1700000002.000000002" },
+] as const;
+const HISTORY_FACTS = [...HISTORY.flatMap((v) => [v.id, v.fp, v.mh, v.topic, v.seq, v.tx]), D, "0.0.7303", "4303", "0.0.903@1700000003.000000003"];
+function history() {
+  const x = {
+    active: 0 as 0 | 1, disabled: false,
+    body: (req: C.ExplorerHttpRequest): unknown => {
+      const v = HISTORY[x.active];
+      return detail({
+        hedera_network: req.network, dataset_version_id: v.id, version: v.version, dataset_fingerprint: v.fp, manifest_hash: v.mh, is_disabled: x.disabled,
+        disabled_reason: "LEAK_REASON", matrix_path: "LEAK_PATH",
+        publication_version_topic_id: v.topic, publication_version_sequence_number: v.seq, publication_version_message_id: `${v.seq}@${v.topic}`, publication_version_transaction_id: v.tx,
+        publication_dataset_topic_id: "0.0.7303", publication_dataset_sequence_number: "4303", publication_dataset_message_id: "4303@0.0.7303",
+        publication_dataset_transaction_id: "0.0.903@1700000003.000000003",
+      });
+    },
+  };
+  return x;
+}
+
+// Production, and resolve alone on one network as it was qualified (N5E).
+const only = (network: string): T.QualificationFlags => ({ testnet: { search: false, resolve: network === "testnet" }, mainnet: { search: false, resolve: network === "mainnet" } });
+for (const network of ["testnet", "mainnet"]) {
+  for (const [label, start] of [["production", release], ["resolve alone", (body: ReturnType<typeof history>["body"]) => qualified(body, only(network))]] as const) {
+    const begin = () => {
+      const x = history();
+      const r = start(x.body);
+      // One call: one client call and one GET for the named key and network, whatever the answer.
+      const ask = async (i: 0 | 1): Promise<T.CallOutcome> => {
+        const [calls, sent] = [r.calls.resolvePublication, r.wire.requests.length];
+        const o = await run(r.core, RESOLVE, ref({ network, datasetVersionId: HISTORY[i].id }));
+        assert.deepEqual([r.calls.resolvePublication, r.calls.search, r.calls.other], [calls + 1, 0, []]);
+        assert.deepEqual(r.wire.requests.slice(sent).map((q) => [q.operation, q.network, q.url]), [["detail", network, detailUrl(network)]]);
+        assert.equal(r.core.admission.active(), 0);
+        return o;
+      };
+      const resolves = async (i: 0 | 1): Promise<void> => {
+        const o = await ask(i);
+        const v = HISTORY[i];
+        assert.ok(o.kind === "result" && !o.result.isError && o.result.structuredContent.outcome.kind === "publication_resolution");
+        const obs = o.result.structuredContent.outcome.observation as Record<string, unknown>;
+        assert.deepEqual([obs.ref, obs.version, obs.datasetFingerprint, obs.manifestHash, obs.check], [ref({ network, datasetVersionId: v.id }), v.version, v.fp, v.mh, "not_independently_checked"]);
+        assert.deepEqual(obs.publication, { network, entityKind: "dataset_version", entityId: v.id, topicId: v.topic, sequenceNumber: Number(v.seq), messageId: `${v.seq}@${v.topic}`, transactionId: v.tx });
+      };
+      // The whole envelope is pinned. The scan says the same directly: no fact or identity of either version.
+      const refuses = async (i: 0 | 1, outcome: string, remedy: string): Promise<void> => {
+        const o = await ask(i);
+        assert.equal(text(o), envelope(RESOLVE, network, outcome, remedy));
+        assert.ok(o.kind === "result" && o.result.isError);
+        for (const fact of HISTORY_FACTS) assert.equal(JSON.stringify(o).includes(fact), false, fact);
+        assert.equal(/LEAK_|verif(ied|ication)|not_independently_checked|observation/.test(JSON.stringify(o)), false);
+      };
+      return { x, resolves, refuses };
+    };
+    const DENIED = '{"kind":"client","status":"denied","reasonCode":"public_scope_denied","missing":[]}';
+    const STALE = '{"kind":"client","status":"stale_reference","reasonCode":"active_version_changed","missing":[]}';
+
+    test(`${label}, ${network}: a disabled Dataset is denied without facts, and only while it is disabled`, async () => {
+      const { x, resolves, refuses } = begin();
+      await resolves(0);
+      x.disabled = true;
+      await refuses(0, DENIED, "none");
+      // Denied before the version is compared: the reply does not say that the version moved as well.
+      x.active = 1;
+      await refuses(0, DENIED, "none");
+      x.active = 0;
+      x.disabled = false;
+      await resolves(0);
+    });
+
+    test(`${label}, ${network}: a superseded version is stale, without facts or its replacement`, async () => {
+      const { x, resolves, refuses } = begin();
+      await resolves(0);
+      x.active = 1;
+      await refuses(0, STALE, "select_again");
+      // The later version is answered only when the caller names it, and changes nothing for the earlier one.
+      await resolves(1);
+      await refuses(0, STALE, "select_again");
+    });
+  }
+}
 
 // ---- Tools 4 and 5 ----
 

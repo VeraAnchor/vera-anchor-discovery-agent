@@ -50,7 +50,7 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
   // The simulated-qualification boundary exists for tests and is not reachable from the package.
   assert.equal(typeof tools.createGatedCore, "function");
   assert.equal("createGatedCore" in entry, false);
-  assert.equal(JSON.stringify(entry.QUALIFIED), '{"testnet":{"search":true,"resolve":false},"mainnet":{"search":true,"resolve":false}}');
+  assert.equal(JSON.stringify(entry.QUALIFIED), '{"testnet":{"search":true,"resolve":true},"mainnet":{"search":true,"resolve":true}}');
 });
 
 test("source imports only its own modules and names no ambient capability", () => {

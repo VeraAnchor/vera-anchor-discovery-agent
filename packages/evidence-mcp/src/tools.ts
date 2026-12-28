@@ -74,11 +74,11 @@ export interface QualificationFlags {
   readonly mainnet: { readonly search: boolean; readonly resolve: boolean };
 }
 
-// Release state: search is qualified on both networks, resolve on neither. Not settable by argument, environment or
-// file; changing it is a code change with a new capabilities version (S:109-110, R:105).
+// Release state: search and resolve are qualified on both networks. Not settable by argument, environment or file;
+// changing it is a code change with a new capabilities version (S:109-110, R:105).
 export const QUALIFIED: QualificationFlags = deepFreeze({
-  testnet: { search: true, resolve: false },
-  mainnet: { search: true, resolve: false },
+  testnet: { search: true, resolve: true },
+  mainnet: { search: true, resolve: true },
 });
 
 // ---- Injected boundary ----

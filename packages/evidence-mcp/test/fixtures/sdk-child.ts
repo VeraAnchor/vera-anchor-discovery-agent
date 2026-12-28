@@ -18,21 +18,21 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const) console[k] =
 const sim = process.argv[2] === "sim";
 const D = "0d000000-0000-4000-8000-00000000000d";
 const V = "1a111111-2222-4333-8444-55555555555f";
-const PAGE = {
-  network: "testnet", count: 1, nextCursor: null,
+const page = (network: string) => ({
+  network, count: 1, nextCursor: null,
   items: [{
-    hedera_network: "testnet", dataset_key: "demo", dataset_id: D, dataset_version_id: V, visibility: "public",
+    hedera_network: network, dataset_key: "demo", dataset_id: D, dataset_version_id: V, visibility: "public",
     display_name: "Synthetic", active_version: 1, is_disabled: false, deleted_at: null, owner_user_id: "LEAK_OWNER",
   }],
-};
-const DETAIL = {
-  hedera_network: "testnet", dataset_key: "demo", dataset_id: D, dataset_version_id: V, visibility: "public", display_name: null,
+});
+const detail = (network: string) => ({
+  hedera_network: network, dataset_key: "demo", dataset_id: D, dataset_version_id: V, visibility: "public", display_name: null,
   version: 1, dataset_fingerprint: "a".repeat(128), manifest_hash: null, is_disabled: false,
   publication_version_visibility: "public", publication_version_topic_id: "0.0.123", publication_version_sequence_number: "7",
   publication_version_message_id: "7@0.0.123", publication_version_transaction_id: null,
   publication_dataset_visibility: "public", publication_dataset_topic_id: "0.0.124", publication_dataset_sequence_number: "8",
   publication_dataset_message_id: "8@0.0.124", publication_dataset_transaction_id: null,
-};
+});
 
 let sends = 0;
 const built = C.createExplorerDatasetClient({
@@ -40,7 +40,7 @@ const built = C.createExplorerDatasetClient({
     send: async (req: C.ExplorerHttpRequest) => {
       sends++;
       return {
-        kind: "response", status: 200, body: new TextEncoder().encode(JSON.stringify(req.url.includes("q=") ? PAGE : DETAIL)),
+        kind: "response", status: 200, body: new TextEncoder().encode(JSON.stringify(req.url.includes("q=") ? page(req.network) : detail(req.network))),
         finalUrl: req.url, redirected: false, headers: [["content-type", "application/json"], ["x-hedera-network", req.network]],
       };
     },

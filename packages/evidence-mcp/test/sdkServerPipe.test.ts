@@ -82,7 +82,7 @@ const byId = (frames: Frame[], id: unknown): Frame => {
   return f;
 };
 
-test("real pipes, current revision: direct calls without initialize; five tools, contracted outcomes, one client send for the one valid search", async () => {
+test("real pipes, current revision: direct calls without initialize; five tools, contracted outcomes, one client send for each valid read", async () => {
   const c = launch("release");
   await c.write(
     modern(1, "tools/list"), modern("1", "tools/call", { name: CAPS }), modern(3, "tools/call", { name: SEARCH, arguments: query() }),
@@ -103,17 +103,20 @@ test("real pipes, current revision: direct calls without initialize; five tools,
   assert.equal(caps.isError, false);
   assert.equal(byId(f, 3).result.structuredContent.outcome.kind, "search_results");
   assert.equal(byId(f, 3).result.isError, false);
-  assert.deepEqual(byId(f, 4).result.structuredContent.outcome, { kind: "client", status: "denied", reasonCode: "operation_disabled", missing: [] });
+  assert.equal(byId(f, 4).result.isError, false);
+  assert.equal(byId(f, 4).result.structuredContent.outcome.kind, "publication_resolution");
+  const { ref: resolved, publication, check } = byId(f, 4).result.structuredContent.outcome.observation;
+  assert.deepEqual([resolved, publication.network, check], [ref({ network: "mainnet" }), "mainnet", "not_independently_checked"]);
   assert.equal(byId(f, 5).result.structuredContent.outcome.reasonCode, "operation_unsupported");
   assert.equal(byId(f, 6).result.structuredContent.outcome.reasonCode, "report_unavailable");
-  for (const id of [4, 5, 6, 7]) assert.equal(byId(f, id).result.isError, true);
+  for (const id of [5, 6, 7]) assert.equal(byId(f, id).result.isError, true);
   assert.deepEqual(byId(f, 7).result.structuredContent.outcome, { kind: "invalid_input", error: { code: "unknown_field", field: null } });
   assert.deepEqual(byId(f, 8).error, { code: -32602, message: "Invalid params" });
   assert.deepEqual(byId(f, null).error, { code: -32700, message: "Parse error" });
   assert.deepEqual(byId(f, 9).error, { code: -32601, message: "Method not found" });
   assert.equal(c.stdout().includes("SECRET"), false);
   assert.equal(e.code, 0);
-  assert.match(e.stderr, /^END input_end sends=1 live=0 overloaded=0\n$/);
+  assert.match(e.stderr, /^END input_end sends=2 live=0 overloaded=0\n$/);
   assertPure(c, e);
 });
 
