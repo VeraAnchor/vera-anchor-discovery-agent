@@ -399,7 +399,7 @@ test("capabilities: pinned bytes with both networks not qualified", () => {
   const r = built(CAPS, P.UNBOUND, P.projectCapabilities({ name: "vera-evidence-mcp", version: "0.0.0" }, C.DEFAULT_CAPABILITIES));
   assert.equal(text(r), envelope(CAPS, null,
     '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v4","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
-    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.1.0"},'
     + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
     + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
     + '"mainnet":{"enabled":false,"reasonCode":"not_qualified","operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'

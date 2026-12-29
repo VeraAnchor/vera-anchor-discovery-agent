@@ -1,8 +1,36 @@
-# @veraanchor/evidence-client (private, 0.0.0)
+# @veraanchor/evidence-client
 
-Closed contracts, strict runtime validation, immutable values and an injected-transport Explorer Dataset client
-for the public Dataset evidence path. Not published. No runtime dependencies. Requires Node 24. Consumers import the
-compiled `dist/`; tests run the TypeScript source through Node's native type stripping.
+Typed contracts, strict runtime validation, immutable values and an injected-transport Explorer Dataset client for
+public Vera Anchor Dataset evidence. It is the library underneath
+[`@veraanchor/evidence-mcp`](https://www.npmjs.com/package/@veraanchor/evidence-mcp), the local MCP server; install that
+package if you want tools in an MCP host such as Claude Code.
+
+- ESM only, Node 24, no runtime dependencies, MIT licensed.
+- It performs no I/O of its own. You supply the transport and the clock; the library builds every request and
+  validates every reply.
+- No Vera Anchor account, wallet, key or database is involved. It reads public data only.
+- **It verifies nothing.** Search results and resolutions restate what the Vera Anchor Explorer reports. There is no
+  verified label, score or report in this package.
+
+```
+npm install --save-exact @veraanchor/evidence-client@0.1.0
+```
+
+```js
+import { createExplorerDatasetClient } from "@veraanchor/evidence-client";
+
+const made = createExplorerDatasetClient({
+  transport: { send: myHttpsTransport },        // yours: see "What it is not"
+  clock: { now: () => new Date().toISOString() },
+  networks: { testnet: { search: true, resolve: true } },   // nothing is on unless you say so
+});
+if (made.ok) {
+  // The network is always named by the caller. The input is validated by the client itself.
+  console.log(await made.value.search({ type: "dataset", network: "testnet", q: "genomics" }));
+}
+```
+
+`0.x` releases may change this API. Pin an exact version.
 
 ## What it is
 
@@ -36,7 +64,7 @@ compiled `dist/`; tests run the TypeScript source through Node's native type str
     bodies over 512 KiB and unexpected statuses. No retry, fallback or global fetch.
   - `deadlineMs` (optional, default 10000) is a hard bound on every operation, owned by the client. Only whole numbers
     from 100 through 30000 are accepted (`EXPLORER_DEADLINE_MS`); anything else fails construction. See below.
-- Interface types only: `ExplorerTransport` (Phase 1A, superseded by `ExplorerHttpTransport`),
+- Interface types only: `ExplorerTransport` (earlier shape, superseded by `ExplorerHttpTransport`),
   `PublicationObservationResolver`, `NativeReportProvider`.
 
 Every returned value is a fresh, deeply frozen copy. Errors are `{ code, field }` with `field` drawn from the
@@ -73,10 +101,17 @@ pending. The transport must enforce origin, address, TLS, redirect, credential, 
 Search does not verify. Explorer data is Explorer's claim. A receipt time is when the client received the response,
 not origin state or freshness.
 
-## Test, typecheck and build
+## Package contents and development
 
-From this directory, with the repository's locked TypeScript:
+The published package holds the compiled `dist/` (JavaScript and type declarations), this README and the licence. It has
+no install scripts. TypeScript consumers need the `DOM` library or Node declarations for `AbortSignal`.
 
-- `node --test test/*.test.ts` (the package `test` script)
+Tests, type checks and the build run from a source checkout with TypeScript 5.9.3; none of them ships in the package:
+
+- `node --test test/*.test.ts` (the package `test` script; Node runs the TypeScript source directly)
 - `tsc -p tsconfig.json` (typecheck, no output)
-- `tsc -p tsconfig.build.json` (writes `dist/`, which is ignored by Git and must exist before packing)
+- `tsc -p tsconfig.build.json` (writes `dist/`, which is not kept in version control and must exist before packing)
+
+## License
+
+MIT. See `LICENSE`.

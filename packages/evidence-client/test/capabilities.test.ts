@@ -17,7 +17,7 @@ test("default capabilities: networks disabled, operations and reports unsupporte
   assert.deepEqual(c.reports, { supported: false, reasonCode: "report_unavailable", missing: ["native_observation_report_profile"] });
   assert.equal(c.verifier, null);
   assert.deepEqual(c.types, ["dataset"]);
-  assert.equal(c.client.version, "0.0.0");
+  assert.equal(c.client.version, "0.1.0");
   assert.deepEqual(c.limits, { searchLimitMin: 1, searchLimitMax: 20, searchLimitDefault: 10, queryMaxUnits: 128, datasetKeyMaxUnits: 256 });
   assert.ok(isDeepFrozen(c));
   assert.throws(() => { (c.networks.testnet as { enabled: boolean }).enabled = true; }, TypeError);

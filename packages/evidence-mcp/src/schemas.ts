@@ -9,7 +9,7 @@ export const RESULT_SCHEMA_VERSION = "va.evidence-mcp.result.v1";
 export const CAPABILITIES_VERSION = "va.evidence-mcp.capabilities.v4";
 // The pinned Evidence Client version the v4 capabilities are bound to (client contracts.ts CLIENT_VERSION). The
 // nested client identity is this literal and nothing else: injected metadata is never free text in an output.
-export const CLIENT_VERSION = "0.0.0";
+export const CLIENT_VERSION = "0.1.0";
 
 export function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {

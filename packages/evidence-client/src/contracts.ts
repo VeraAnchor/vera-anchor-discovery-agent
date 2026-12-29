@@ -208,7 +208,7 @@ export interface ClientOutcome {
 
 export const CAPABILITIES_SCHEMA_VERSION = "va.evidence-client.capabilities.v1";
 export const CLIENT_NAME = "@veraanchor/evidence-client";
-export const CLIENT_VERSION = "0.0.0";
+export const CLIENT_VERSION = "0.1.0";
 export const OPERATIONS = Object.freeze(["search", "resolve", "observe", "report"] as const);
 export type Operation = (typeof OPERATIONS)[number];
 // The implemented operations. Each is qualified by itself, for one network at a time.

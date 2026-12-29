@@ -203,7 +203,7 @@ test("review FIX 2: the nested client identity is the pinned client literal, nev
   assert.equal(C.DEFAULT_CAPABILITIES.client.version, S.CLIENT_VERSION);
   const withClient = (client: unknown): unknown => ({ ...C.DEFAULT_CAPABILITIES, client });
   assert.equal(S.conforms(caps, withClient({ name: C.CLIENT_NAME, version: C.CLIENT_VERSION })), true);
-  for (const version of ["/synthetic/probe", "0.0.0\n", "0.0.0\nError: at /home/x", "0.0.1", "1.0.0", " 0.0.0", "0.0.0 ", "", "LEAK_MARKER", 0, null, ["0.0.0"]]) {
+  for (const version of ["/synthetic/probe", "0.1.0\n", "0.1.0\nError: at /home/x", "0.0.0", "0.0.1", "1.0.0", " 0.1.0", "0.1.0 ", "", "LEAK_MARKER", 0, null, ["0.1.0"]]) {
     assert.equal(S.conforms(caps, withClient({ name: C.CLIENT_NAME, version })), false, JSON.stringify(version));
   }
   assert.equal(S.conforms(caps, withClient({ name: "/synthetic/probe", version: C.CLIENT_VERSION })), false);

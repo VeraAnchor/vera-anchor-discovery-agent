@@ -1,8 +1,17 @@
 {
   "name": "@veraanchor/evidence-client",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Private foundation for the Vera Anchor public evidence client: closed contracts, strict validation and immutable values. No I/O.",
+  "version": "0.1.0",
+  "description": "Typed contracts, strict validation and an injected-transport Explorer client for public Vera Anchor Dataset evidence. No I/O of its own and no runtime dependencies. Observation is not verification.",
+  "license": "MIT",
+  "author": "Vera Anchor",
+  "homepage": "https://veraanchor.com",
+  "keywords": [
+    "vera-anchor",
+    "dataset",
+    "public-evidence",
+    "hedera",
+    "provenance"
+  ],
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -11,8 +20,16 @@
       "import": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
   "engines": {
     "node": "^24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",

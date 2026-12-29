@@ -18,7 +18,7 @@ import { createExplorerHttpTransport } from "./transportNode.ts";
 import type { NodeHttp, TransportDeps } from "./transportNode.ts";
 
 // The package version, as a literal: no manifest is read at run time. A test pins it to package.json (S:34).
-export const SERVER_IDENTITY = Object.freeze({ name: SERVER_NAME, version: "0.0.0" });
+export const SERVER_IDENTITY = Object.freeze({ name: SERVER_NAME, version: "0.1.0" });
 
 export interface ServeHost {
   readonly stdin: ByteSource;

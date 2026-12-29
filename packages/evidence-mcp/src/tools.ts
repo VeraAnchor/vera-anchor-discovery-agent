@@ -78,13 +78,16 @@ export const TOOLS: readonly ToolDescriptor[] = deepFreeze([
 export const OBSERVATION_TOOLS: readonly ToolDescriptor[] = deepFreeze([
   descriptor(
     "vera.get_capabilities",
-    "Reports which Vera Anchor public evidence operations, networks and limits this server supports. Local; no network access.",
+    "Reports which Vera Anchor public evidence operations, networks and limits this server supports. Local; no network access. "
+    + "Publication observation is stated under observation.networks; the nested client block describes the Evidence Client "
+    + "library alone and does not limit it.",
     EMPTY_INPUT_SCHEMA, false, false, HANDLE_CONTRACT,
   ),
   descriptor(
     "vera.search_public_evidence",
     "Searches Vera Anchor Explorer for public Datasets on one explicitly named network, only once that network is qualified "
-    + "for search. Results are unchecked discovery candidates reported by Explorer. Not verification.",
+    + "for search. Results are unchecked discovery candidates reported by Explorer. Not verification. The input schema admits "
+    + "up to 512 UTF-16 code units for q, but a query is accepted only if it has 1 to 128 after surrounding whitespace is removed.",
     SEARCH_INPUT_SCHEMA, true, false, HANDLE_CONTRACT,
   ),
   descriptor(

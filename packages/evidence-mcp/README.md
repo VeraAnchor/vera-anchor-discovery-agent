@@ -1,32 +1,159 @@
-# @veraanchor/evidence-mcp (private, 0.0.0)
+# @veraanchor/evidence-mcp
 
-A public, read-only, Dataset-first evidence MCP: the local stdio server `vera-evidence-mcp` and its core. It needs no
-account, credentials or configuration. **Dataset search, resolve and publication observation are enabled on testnet and
-mainnet.** Search and resolve read the public Vera Anchor Explorer: search returns unchecked discovery candidates, resolve an
-unchecked observation of one exact Dataset version. Publication observation reads the one Hedera message that a resolution
-named from the public Hedera Mirror. None of them verifies a Dataset, and verification reports are unsupported. Not
-published: it is installed from locally built tarballs. Not yet tested with third-party MCP clients.
+A local, read-only [Model Context Protocol](https://modelcontextprotocol.io) server for **public Vera Anchor Dataset
+evidence**. It runs on your machine over stdio and gives an MCP host three things, on Hedera testnet and mainnet:
 
-## Install and run
+1. **Search** the public Vera Anchor Explorer for Datasets.
+2. **Resolve** one exact Dataset version to the publication record Explorer reports for it.
+3. **Observe** that publication: read the one Hedera consensus message the record names from the public Hedera Mirror
+   Node, and report its topic, sequence number, consensus timestamp, length and SHA3-512 digest.
 
-Requires Node 24. Build and pack both packages from the repository root, the client first:
+**An observation is not verification.** Nothing here checks a Dataset's files, contents, owner or authenticity, and
+nothing ties the observed message to the Dataset. Verification reports are not available in this release.
 
+No Vera Anchor account, API key, wallet or database is needed, and the server has no configuration. It only reads
+public data.
+
+## Quick start with Claude Code
+
+**You need:** Node.js 24 with `npx` on the `PATH` that Claude Code uses, and a direct internet connection (no
+TLS-inspecting or mandatory proxy).
+
+**1. Fetch the package once.** This downloads it into the npm cache, starts the server with no input and lets it exit.
+It prints nothing and should return to the prompt:
+
+```sh
+npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0 < /dev/null
 ```
-npm run build -w @veraanchor/evidence-client
-npm run build -w @veraanchor/evidence-mcp
-npm pack -w @veraanchor/evidence-client -w @veraanchor/evidence-mcp --pack-destination <dir>
+
+Doing this first keeps the download out of Claude Code's server start-up time limit.
+
+**2. Register the server:**
+
+```sh
+claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0
 ```
 
-Then install both tarballs in one command, in a directory of your own, and start the server through its bin:
+Always name the exact version. The package pins every dependency, direct and transitive, through its published
+`npm-shrinkwrap.json`, and runs no install scripts. `npx` asks the npm registry for the package's metadata at every
+start; the controlled installation below starts without contacting the registry.
 
-```
-npm install --ignore-scripts <dir>/veraanchor-evidence-client-0.0.0.tgz <dir>/veraanchor-evidence-mcp-0.0.0.tgz
-./node_modules/.bin/vera-evidence-mcp
+**3. First call.** Start Claude Code and run `/mcp`: `vera-evidence` should be connected with five tools. Then ask:
+
+> Call vera.get_capabilities and tell me what is supported on testnet and on mainnet.
+
+Expect `va.evidence-mcp.capabilities.v5`, server version `0.1.0`, search and resolve supported on both networks, both
+networks `supported` under `observation.networks`, and `vera.build_verification_report` listed as `unsupported`. Read
+`observation.networks` for publication observation: the nested `client` block describes the underlying library alone
+and reports `observe` as not implemented.
+
+**4. Search, resolve, observe.** For example:
+
+> Search testnet for datasets matching "genomics" and list each candidate with its exact key and version ID. Resolve
+> the first one using exactly the reference the search returned, then observe its publication with the handle from
+> that resolve. Show what Explorer claims and what the Mirror reported as separate parts, and list what was not checked.
+
+Claude makes three tool calls. Claude Code shows the tools as `mcp__vera-evidence__vera_search_public_evidence` and
+so on; approve each call.
+
+| Step | Tool | Input | Result |
+|---|---|---|---|
+| Search | `vera.search_public_evidence` | `{ "type": "dataset", "network": "testnet", "q": "genomics", "limit": 10 }` | `search_results`: up to 20 candidates, each with `datasetKey` and `datasetVersionId` |
+| Resolve | `vera.resolve_public_evidence` | `{ "type": "dataset", "network": "testnet", "datasetKey": "<key>", "datasetVersionId": "<uuid>" }` | `publication_resolution` and a `resolutionHandle` |
+| Observe | `vera.verify_public_evidence` | `{ "resolutionHandle": "<handle>", "mode": "publication_observation" }` | `publication_observation`: an `explorer` block and a `mirror` block |
+
+What the search returns depends on what is public on that network at the time. An empty result is a valid answer.
+
+### Controlled installation
+
+For a pinned, inspectable install, or a host that does not have `npx` on its `PATH`, install into a directory of your
+own and point the host at absolute paths:
+
+```sh
+mkdir vera-evidence && cd vera-evidence
+npm init -y
+npm install --save-exact --ignore-scripts @veraanchor/evidence-mcp@0.1.0
+claude mcp add --transport stdio vera-evidence -- "$(command -v node)" "$PWD/node_modules/@veraanchor/evidence-mcp/dist/cli.js"
 ```
 
-Both are needed because the client is not in a registry. The MCP SDK and its dependencies come from the npm registry.
-An MCP client starts the server itself: give it the absolute path of that bin, no arguments and no variables. Started by
-hand in a terminal, the server prints nothing and waits for JSON-RPC lines on stdin.
+The server starts without npm and without network access; it contacts the network only when a tool call asks for a read.
+`npm ci --ignore-scripts` from the resulting `package-lock.json` reproduces the same tree elsewhere.
+
+## What you need to know
+
+**Network reads.** The server contacts exactly three public hosts, over HTTPS, with no credentials or cookies, and only
+when a tool call asks for it: `explorer.veraanchor.com` (search and resolve), and `testnet.mirrornode.hedera.com` or
+`mainnet-public.mirrornode.hedera.com` (observation). A request carries the search text, the Dataset key or the
+publication locator being read, and fixed headers; nothing else. The server collects no telemetry and writes nothing to disk. `vera.get_capabilities` and
+`vera.build_verification_report` never use the network.
+
+**You always name the network.** Every search and resolve takes `"network": "testnet"` or `"network": "mainnet"`. There
+is no default, and one network is never tried in place of the other.
+
+**Resolution handles expire.** A `resolutionHandle` is an opaque reference to one resolution held in the memory of the
+running server. It lasts 300 seconds, works only in the server process that issued it, and is gone when the server
+stops. An expired or unknown handle answers `handle_expired`: resolve again. An observation uses the resolution as it
+was taken and does not read Explorer again.
+
+**Limits.** A query is 1 to 128 UTF-16 code units after surrounding whitespace is removed (the input schema itself
+admits 512). Search returns at most 20 candidates. Each call has a ten-second budget. The server never retries; after
+`rate_limited`, wait at least 60 seconds.
+
+**What a result means**
+
+| Result | It means | It does not mean |
+|---|---|---|
+| `search_results` | Explorer lists these candidates | They are genuine, complete or ranked |
+| `publication_resolution` | Explorer reports this active version and its Hedera locator | Anyone checked the ledger, the contents or the owner |
+| `publication_observation`, Mirror `resolved` | The Mirror returned one message at that topic and sequence number, with this digest, length and time | The message is about the Dataset, or the Dataset is verified |
+| Mirror `unavailable` or `conflict` | A completed observation with that answer | A server error |
+| `stale_reference` | Another version is active now; search again | The earlier version was invalid |
+| `report_unavailable` | Reports are not built in this release | The Dataset failed a check |
+
+Every observation lists its own `checkedClaims`, `uncheckedClaims` and `limitations`. Explorer data is Explorer's
+claim. The Mirror is identified by its TLS name only, and consensus is not authenticated. Only the active version of a
+Dataset can be resolved.
+
+**Reports are unsupported.** `vera.build_verification_report` validates its input, returns `unsupported` /
+`report_unavailable` and makes no request. An observation is not a substitute for a report.
+
+## Compatibility
+
+| | State |
+|---|---|
+| Claude Code on Linux and on WSL2 (host and server on the same side) | Tested: all five tools, both networks |
+| VS Code Copilot | Not compatible as tested: it listed the tools but rejected the dotted tool names in the tested configuration |
+| Other MCP hosts | Not tested |
+| macOS, Windows without WSL | Not tested |
+| Node.js | 24 only. The server refuses to start on any other major version |
+
+The interface is identified by `va.evidence-mcp.result.v2` and `va.evidence-mcp.capabilities.v5`. A `0.x` release may
+change it; a change to the wire contract comes with a new contract identifier.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| The host reports exit code 127, or cannot start the server | `node` or `npx` is not on the `PATH` the host uses. Use the controlled installation with absolute paths |
+| Exit code 2, stderr `node_unsupported` | The Node major version is not 24 |
+| Exit code 2, stderr `environment_refused` | One of `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY` or `SSLKEYLOGFILE` is set. The server refuses to run with any of them, whatever its value |
+| Exit code 2, stderr `arguments_unsupported` | The server takes no arguments |
+| The first start times out | The package was still downloading. Run step 1 of the quick start, then start again |
+| Reads fail with `transport` outcomes behind a corporate proxy | The server uses Node's bundled roots and no proxy, so it cannot read through an inspecting or mandatory proxy |
+| `handle_expired` | More than 300 seconds passed, or the server restarted. Resolve again |
+
+To remove the server: `claude mcp remove vera-evidence`.
+
+---
+
+# Reference
+
+The rest of this document describes the server's behaviour and internals in detail.
+
+## Starting and stopping
+
+An MCP host starts the server itself. Started by hand in a terminal, the server prints nothing and waits for JSON-RPC
+lines on stdin.
 
 There are no options. The server refuses to start with any argument, on a Node major other than 24, or while one of
 `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY` or `SSLKEYLOGFILE` is set, whatever its value.
@@ -81,13 +208,18 @@ The core takes the Evidence Client, its two parsers, the build identity and the 
 Only `src/serve.ts`, `src/transportNode.ts` and the two Mirror modules import the client. Importing the entry starts nothing: no
 timer, I/O or output, and no server.
 
-There are three runtime dependencies, all pinned exactly: `@veraanchor/evidence-client` 0.0.0 from this repository, which has
-none of its own, `@veraanchor/verifier` 0.5.1, and `@modelcontextprotocol/server` 2.6.0. The verifier brings `@noble/hashes`
-2.5.0, which it does not load on Node. Only `src/mirrorObserver.ts` imports the verifier; the server loads it at start-up, and
-the package entry does not. The SDK brings `@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`; the repository
-lockfile holds them at 4.6.7 and 1.9.1, but an install without a lockfile takes the newest versions the SDK's ranges allow. Only `src/sdkServer.ts` and `src/serve.ts` import the SDK, and the entry loads
+There are three runtime dependencies, all pinned exactly: `@veraanchor/evidence-client` 0.1.0, which has none of its own,
+`@veraanchor/verifier` 0.5.1, and `@modelcontextprotocol/server` 2.6.0. The verifier brings `@noble/hashes` 2.5.0, which it
+does not load on Node. Only `src/mirrorObserver.ts` imports the verifier; the server loads it at start-up, and the package
+entry does not. The SDK brings `@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`. The SDK names the last two
+by range; the package's `npm-shrinkwrap.json` holds them at 4.6.7 and 1.9.1, so an install of this package takes exactly these
+seven packages, each by its registry integrity. npm applies a published shrinkwrap when the registry's metadata marks the
+version as carrying one, as the public npm registry does; behind a mirror that leaves the mark out, those two packages float
+within the SDK's ranges. Only `src/sdkServer.ts` and `src/serve.ts` import the SDK, and the entry loads
 neither. The OpenTelemetry package is an API surface the SDK depends on: this package collects no telemetry, registers
-no exporter and sends nothing anywhere.
+no exporter and sends nothing anywhere. The client, the verifier, `@noble/hashes` and `zod` are MIT licensed; the two SDK
+packages and `@opentelemetry/api` are Apache-2.0. None of them is redistributed inside this package: npm installs each from
+the registry under its own licence.
 
 `src/index.ts` is the whole supported surface. Other modules in `dist/` are internal and cannot be imported by path.
 
@@ -355,7 +487,7 @@ owner were verified. There is no verdict, score or policy decision.
 **Tested how.** Before it was enabled, one resolution and one observation were run on each network against the public Explorer
 and Mirror, one network per process. Both resolved, each with a message, a chunk window and a transaction read. A Mirror 404,
 a conflict, a 429, a failed transaction, a locator that names a later chunk and the expiry of a handle were tested offline with
-synthetic replies only. Third-party MCP clients have not been tested.
+synthetic replies only. Of MCP hosts, only Claude Code has been tested; see "Compatibility" above.
 
 ## Assurance limits
 
@@ -366,7 +498,8 @@ TLS name, and nothing ties the message to the Dataset or the transaction to the 
 
 ## Develop
 
-Requires Node 24 and the repository's locked development dependencies. From the repository root:
+For a source checkout only; none of this ships in the package. Requires Node 24 and the locked development dependencies.
+From the workspace root:
 
 - `npm run test -w @veraanchor/evidence-mcp`: runs the TypeScript tests directly in Node.
 - `npm run typecheck -w @veraanchor/evidence-mcp`: checks `src/` without host declarations, `cli.ts` excepted, then all of
@@ -378,6 +511,16 @@ All three need the locked `@veraanchor/verifier` installed.
 
 **Build before you pack.** `dist/` is ignored by Git and nothing builds it automatically: there are no install, prepare or
 pack hooks. `npm pack` without a build produces a tarball with no code. The build does not remove old files, so delete
-`dist/` first when a source file was renamed or removed.
+`dist/` first when a source file was renamed or removed. The compiler writes `dist/cli.js` without the executable bit and
+`npm pack` records the mode it finds: run `chmod 755 dist/cli.js` after the build and before packing a release. npm makes
+the bin executable on install either way.
+
+The published `npm-shrinkwrap.json` is generated from the manifest alone, outside the workspace, and lists the runtime
+packages only. The workspace's own installs follow the root lockfile and do not read it. It must be regenerated whenever a
+dependency pin changes; a test compares it with the manifest.
 
 TypeScript consumers need the `DOM` library or Node declarations for `AbortSignal`.
+
+## License
+
+MIT. See `LICENSE`.

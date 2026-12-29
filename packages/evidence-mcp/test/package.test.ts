@@ -166,25 +166,41 @@ test("the live check is not a test file, is not packed and refuses to run withou
   }
 });
 
-test("the manifest is private, ESM, dist-only, with one bin, three exactly pinned dependencies and no lifecycle scripts", () => {
+test("the manifest is public, MIT, ESM, an explicit file list, with one bin, three exactly pinned dependencies and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
-  assert.equal(pkg.version, "0.0.0");
-  assert.equal(pkg.private, true);
+  assert.equal(pkg.version, "0.1.0");
+  assert.equal(pkg.license, "MIT");
   assert.equal(pkg.type, "module");
   assert.deepEqual(pkg.exports, { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } });
-  assert.deepEqual(pkg.files, ["dist"]);
+  assert.deepEqual(pkg.files, ["dist", "LICENSE", "README.md", "npm-shrinkwrap.json"]);
   assert.deepEqual(pkg.engines, { node: "^24.0.0" });
+  assert.deepEqual(pkg.publishConfig, { access: "public" });
   // Exactly the MCP SDK server package and the published verifier at their qualified versions, and this repository's
   // Evidence Client: no range, no fourth runtime package.
-  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.0.0", "@veraanchor/verifier": "0.5.1" });
+  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.1.0", "@veraanchor/verifier": "0.5.1" });
   const client = JSON.parse(readFileSync(at("../../evidence-client/package.json"), "utf8")) as Record<string, unknown>;
-  assert.deepEqual([client.name, client.version, client.dependencies], ["@veraanchor/evidence-client", "0.0.0", undefined]);
+  assert.deepEqual([client.name, client.version, client.dependencies], ["@veraanchor/evidence-client", "0.1.0", undefined]);
   // One executable, which is not an export: it can be run but not imported by path.
   assert.deepEqual(pkg.bin, { "vera-evidence-mcp": "dist/cli.js" });
   assert.equal(readFileSync(at("../src/cli.ts"), "utf8").startsWith("#!/usr/bin/env node\n"), true);
-  for (const k of ["peerDependencies", "optionalDependencies", "bundleDependencies", "publishConfig", "main"]) {
+  for (const k of ["private", "peerDependencies", "optionalDependencies", "bundleDependencies", "main", "repository"]) {
     assert.equal(k in pkg, false, k);
+  }
+  // The published shrinkwrap holds the manifest's own pins and the qualified runtime graph, by registry integrity: seven
+  // packages, every one from the public npm registry, none for development and none with an install script.
+  const wrap = JSON.parse(readFileSync(at("../npm-shrinkwrap.json"), "utf8")) as { name: string; version: string; lockfileVersion: number; packages: Record<string, Record<string, unknown>> };
+  assert.deepEqual([wrap.name, wrap.version, wrap.lockfileVersion], [pkg.name, pkg.version, 3]);
+  assert.deepEqual(wrap.packages[""]?.dependencies, pkg.dependencies);
+  const locked = Object.entries(wrap.packages).filter(([path]) => path !== "");
+  assert.deepEqual(locked.map(([path, r]) => `${path.slice(path.lastIndexOf("node_modules/") + 13)}@${String(r.version)}`).sort(), [
+    "@modelcontextprotocol/core@2.6.0", "@modelcontextprotocol/server@2.6.0", "@noble/hashes@2.5.0", "@opentelemetry/api@1.9.1",
+    "@veraanchor/evidence-client@0.1.0", "@veraanchor/verifier@0.5.1", "zod@4.6.7",
+  ]);
+  for (const [path, r] of locked) {
+    assert.match(String(r.resolved), /^https:\/\/registry\.npmjs\.org\/[@a-z/-]+\/-\/[a-z-]+-[0-9.]+\.tgz$/, path);
+    assert.match(String(r.integrity), /^sha512-[A-Za-z0-9+/]{86}==$/, path);
+    for (const k of ["dev", "optional", "peer", "hasInstallScript", "link"]) assert.equal(k in r, false, `${path} ${k}`);
   }
   // Exact set and commands: any other script, npm lifecycle and publication hooks included, fails here.
   assert.deepEqual(pkg.scripts, {

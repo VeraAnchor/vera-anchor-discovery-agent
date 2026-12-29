@@ -337,7 +337,7 @@ test("get_capabilities: pinned bytes, both networks not qualified, local only", 
   const o = await run(r.core, CAPS, {});
   assert.equal(text(o), envelope(CAPS, null,
     '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v4","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
-    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.1.0"},'
     + '"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":false,"reasonCode":"not_qualified",'
     + '"operations":{"search":{"supported":false,"reasonCode":"not_qualified"},"resolve":{"supported":false,"reasonCode":"not_qualified"}}},'
     + '"mainnet":{"enabled":false,"reasonCode":"not_qualified","operations":{"search":{"supported":false,"reasonCode":"not_qualified"},'
@@ -441,7 +441,7 @@ test("production capabilities: pinned bytes, and exactly the four production gat
   const operations = '{"search":{"supported":true,"reasonCode":null},"resolve":{"supported":true,"reasonCode":null}}';
   assert.equal(text(o), envelope(CAPS, null,
     '{"kind":"capabilities","capabilitiesVersion":"va.evidence-mcp.capabilities.v4","server":{"name":"vera-evidence-mcp","version":"0.0.0"},'
-    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.0.0"},'
+    + '"client":{"schemaVersion":"va.evidence-client.capabilities.v1","client":{"name":"@veraanchor/evidence-client","version":"0.1.0"},'
     + `"verifier":null,"types":["dataset"],"networks":{"testnet":{"enabled":true,"reasonCode":null,"operations":${operations}},`
     + `"mainnet":{"enabled":true,"reasonCode":null,"operations":${operations}}},"operations":{"observe":{"supported":false,"reasonCode":"not_implemented"},`
     + '"report":{"supported":false,"reasonCode":"not_implemented"}},"reports":{"supported":false,"reasonCode":"report_unavailable",'
@@ -1623,7 +1623,7 @@ test("review FIX 2: construction refuses a foreign client version; the pinned ne
   const real = realClient(page(), T.QUALIFIED).client;
   const caps = (version: unknown): unknown => ({ ...real.capabilities, client: { ...real.capabilities.client, version } });
   // The reviewer's case first: only client.version changed, to a path. A newline-bearing value is the second.
-  for (const version of ["/synthetic/probe", "0.0.0\n", "0.0.0\n/synthetic/probe", "0.0.1", "", 7, null]) {
+  for (const version of ["/synthetic/probe", "0.1.0\n", "0.1.0\n/synthetic/probe", "0.0.0", "0.0.1", "", 7, null]) {
     assert.deepEqual(T.createCore(deps({ ...real, capabilities: caps(version) })), { ok: false, reason: "capabilities_invalid" }, JSON.stringify(version));
   }
   const good = T.createCore(deps({ ...real, capabilities: caps(C.CLIENT_VERSION) }));
@@ -1631,7 +1631,7 @@ test("review FIX 2: construction refuses a foreign client version; the pinned ne
   const o = await run(good.core, CAPS, {});
   assert.equal(/synthetic|probe/.test(JSON.stringify(o)), false);
   assert.equal(text(o), text(await run(release().core, CAPS, {})));
-  assert.ok(text(o).includes('"client":{"name":"@veraanchor/evidence-client","version":"0.0.0"}'));
+  assert.ok(text(o).includes('"client":{"name":"@veraanchor/evidence-client","version":"0.1.0"}'));
 });
 
 test("review FIX 3: one version UUID under two keys is internal_error; the client's own conflict is unchanged", async () => {

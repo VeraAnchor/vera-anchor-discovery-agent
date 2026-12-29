@@ -28,13 +28,15 @@ test("source has no ambient I/O, clock, randomness, storage or dependency import
   }
 });
 
-test("package manifest is private, ESM, dependency-free, unpublishable", () => {
+test("package manifest is public, MIT, ESM, dependency-free, with an explicit file list", () => {
   const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
   assert.equal(pkg.name, "@veraanchor/evidence-client");
-  assert.equal(pkg.version, "0.0.0");
-  assert.equal(pkg.private, true);
+  assert.equal(pkg.version, "0.1.0");
+  assert.equal(pkg.license, "MIT");
   assert.equal(pkg.type, "module");
-  for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "publishConfig", "bin", "files"]) {
+  assert.deepEqual(pkg.files, ["dist", "LICENSE", "README.md"]);
+  assert.deepEqual(pkg.publishConfig, { access: "public" });
+  for (const k of ["private", "dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bundleDependencies", "bin", "main", "repository"]) {
     assert.equal(k in pkg, false, k);
   }
   // Exact set and commands: any other script, including npm lifecycle or publication hooks, fails here.

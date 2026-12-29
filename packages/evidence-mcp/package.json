@@ -1,8 +1,19 @@
 {
   "name": "@veraanchor/evidence-mcp",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Private local stdio server for the Vera Anchor public evidence MCP (vera-evidence-mcp), and its core: tool descriptors, closed schemas, projection, admission and frame guards. No network is qualified. Importing the entry starts nothing.",
+  "version": "0.1.0",
+  "description": "Local read-only MCP server for public Vera Anchor Dataset evidence: search, exact version resolution and Hedera Mirror publication observation on testnet and mainnet. Observation is not verification. Reports are not available.",
+  "license": "MIT",
+  "author": "Vera Anchor",
+  "homepage": "https://veraanchor.com",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "vera-anchor",
+    "dataset",
+    "public-evidence",
+    "hedera",
+    "provenance"
+  ],
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -15,10 +26,16 @@
     "vera-evidence-mcp": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "README.md",
+    "npm-shrinkwrap.json"
   ],
   "engines": {
     "node": "^24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
@@ -27,7 +44,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
-    "@veraanchor/evidence-client": "0.0.0",
+    "@veraanchor/evidence-client": "0.1.0",
     "@veraanchor/verifier": "0.5.1"
   },
   "devDependencies": {

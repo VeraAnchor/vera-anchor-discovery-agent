@@ -1154,8 +1154,15 @@ test("the handle contract's tables are the client's and the Mirror transport's, 
     assert.equal(t.outputSchema, S.OBSERVATION_OUTPUT_SCHEMAS[t.name]);
     assert.deepEqual([t.annotations.readOnlyHint, t.annotations.destructiveHint, t.provisional], [true, false, TOOLS[i]?.provisional]);
     if (t.name !== VERIFY) assert.deepEqual([t.inputSchema, t.annotations], [TOOLS[i]?.inputSchema, TOOLS[i]?.annotations]);
-    if (t.name !== VERIFY && t.name !== RESOLVE) assert.equal(t.description, TOOLS[i]?.description);
+    // Report is word for word the first contract's. Capabilities and search keep that text and add one sentence each.
+    if (i === 4) assert.equal(t.description, TOOLS[i]?.description);
+    if (i < 2) assert.equal(t.description.startsWith(`${TOOLS[i]?.description} `), true, t.name);
   }
+  assert.deepEqual(OBSERVATION_TOOLS.slice(0, 2).map((t, i) => t.description.slice((TOOLS[i]?.description.length ?? 0) + 1)), [
+    "Publication observation is stated under observation.networks; the nested client block describes the Evidence Client library alone and does not limit it.",
+    "The input schema admits up to 512 UTF-16 code units for q, but a query is accepted only if it has 1 to 128 after surrounding whitespace is removed.",
+  ]);
+  assert.deepEqual([S.LIMITS.rawQueryMaxUnits, C.QUERY_MAX_UNITS], [512, 128]);
   const verify = OBSERVATION_TOOLS[3];
   assert.deepEqual([verify?.inputSchema, verify?.annotations.openWorldHint], [S.VERIFY_INPUT_SCHEMA, true]);
   assert.deepEqual(JSON.parse(JSON.stringify(S.VERIFY_INPUT_SCHEMA)), {
