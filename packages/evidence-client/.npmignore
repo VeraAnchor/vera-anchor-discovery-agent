@@ -1,0 +1,3 @@
+# Allowlist: only the compiled output ships (npm always adds package.json and README.md).
+/*
+!/dist/

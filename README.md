@@ -303,4 +303,6 @@ No license is granted to copy, modify, distribute, sublicense, sell, resell, com
 
 You may view the source code solely for the purpose of evaluating the Vera Anchor Explorer Agent bounty submission. Any other use requires explicit written authorization from Vera Anchor.
 
+Exception: the two packages in `packages/evidence-client/` and `packages/evidence-mcp/` are licensed under the MIT License, as stated in the `LICENSE` file inside each of those two directories. That grant covers those two directories only. Everything else in this repository remains subject to the terms above.
+
 Third-party packages, libraries, SDKs, and dependencies used by this project remain subject to their respective licenses.
