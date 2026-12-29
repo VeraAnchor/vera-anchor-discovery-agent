@@ -79,6 +79,69 @@ claude mcp add --transport stdio vera-evidence -- "$(command -v node)" "$PWD/nod
 The server starts without npm and without network access; it contacts the network only when a tool call asks for a read.
 `npm ci --ignore-scripts` from the resulting `package-lock.json` reproduces the same tree elsewhere.
 
+## Cite an exact Dataset version
+
+An Explorer link opens whichever version is active at the time. To cite one version, share the link together with the
+four-field reference that `vera.resolve_public_evidence` takes. Anyone with this server can then recheck that
+version, without searching, for as long as it stays the active one.
+
+**If you are citing:** each `vera.search_public_evidence` candidate has a `ref` and an `explorerUrl`. Check that the
+candidate is the version you used, then copy both unchanged. Credit the upstream source separately, under its own citation
+and licence terms. For a README or supplement:
+
+````markdown
+**Upstream source:** 10x Genomics. *Human Glioblastoma: Whole Transcriptome Analysis.* Space Ranger 1.2.0.
+<https://www.10xgenomics.com/datasets/human-glioblastoma-whole-transcriptome-analysis-1-standard-1-2-0>
+
+**Derivative used here:** [Cellxgene Visium Human Glioblastoma Whole (filtered_log1p expr v1)](https://veraanchor.com/datasets/4edd2d2d-6617-4ff7-aad9-b2e5cda6e581.sage.cellxgene.human_glioblastoma_whole.visium.filtered_log1p.expr.v1?network=mainnet),
+listed in Vera Anchor Explorer on Hedera mainnet. The link opens the active version; this is the exact version cited:
+
+```json
+{
+  "type": "dataset",
+  "network": "mainnet",
+  "datasetKey": "4edd2d2d-6617-4ff7-aad9-b2e5cda6e581.sage.cellxgene.human_glioblastoma_whole.visium.filtered_log1p.expr.v1",
+  "datasetVersionId": "54202075-32b3-4032-8f3a-dcd70513c598"
+}
+```
+````
+
+Never put a `resolutionHandle` in a citation. It expires after 300 seconds and works only in the server that issued it.
+
+**If you are rechecking a citation:** set up the server as in the [quick start](#quick-start-with-claude-code), then paste
+this prompt followed by the JSON from the citation:
+
+```text
+Use only the vera-evidence tools and the exact Dataset reference below. Do not search, change
+the network or use another version.
+1. Call vera.resolve_public_evidence with the reference unchanged.
+2. If it returns a resolutionHandle, call vera.verify_public_evidence once with that handle and
+   mode "publication_observation". Otherwise show the status and reason, and stop.
+3. Show what Explorer claims and what the Mirror reported separately, then list uncheckedClaims.
+```
+
+The first call takes the JSON as it is. The second takes the new handle from your own resolve:
+
+```json
+{ "resolutionHandle": "<handle>", "mode": "publication_observation" }
+```
+
+When this example was checked on 29 December 2026, Explorer named Hedera message `39081@0.0.10740907` for this version and
+the Mirror returned a message there. A newer version may have become active since.
+
+| If you get | Do this |
+|---|---|
+| `stale_reference` | Compare all four fields with the citation, the network included. If they match, another version is active and this release cannot recheck the cited one. That does not make the cited version invalid. Ask whoever cited it. The `select_again` remedy leads to a different version, not to the cited one |
+| `handle_expired` | Resolve the same reference again |
+| Mirror `unavailable` | The Mirror gave no usable answer; the reason code says why. Try again later |
+| Mirror `conflict` | The Mirror's answer contradicts the locator or reports a failed transaction. Ask whoever cited it |
+
+**What stays unchecked.** The upstream attribution comes from the Explorer record; neither call returns or checks it.
+Explorer names the message and the Mirror reports what is at that position, but nothing independently ties the message to
+the Dataset or the transaction to the message. Contents, ownership, consensus authenticity and scientific validity are not
+checked either. This server reads no Dataset files: checking a copy you hold needs separately authorized evidence and a
+separate verification.
+
 ## What you need to know
 
 **Network reads.** The server contacts exactly three public hosts, over HTTPS, with no credentials or cookies, and only
