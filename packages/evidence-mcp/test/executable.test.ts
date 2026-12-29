@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { REFUSED_ENVIRONMENT, SHUTDOWN_SIGNALS } from "../src/lifecycle.ts";
 import { LIMITS } from "../src/schemas.ts";
-import { TOOLS } from "../src/tools.ts";
+import { OBSERVATION_TOOLS } from "../src/tools.ts";
 import { fakeNet, manualScheduler, tick } from "./fixtures/fakeNet.ts";
 import "./fixtures/source-client.ts";
 
@@ -17,8 +17,9 @@ const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url
 const CLI = at("../src/cli.ts");
 const TIME_LIMIT_MS = 30000;
 const OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024;
-const LISTING = JSON.stringify(TOOLS.map(({ provisional: _provisional, ...wire }) => wire));
-const [CAPS, SEARCH, RESOLVE, VERIFY, REPORT] = TOOLS.map((t) => t.name) as [string, string, string, string, string];
+const LISTING = JSON.stringify(OBSERVATION_TOOLS.map(({ provisional: _provisional, ...wire }) => wire));
+const [CAPS, SEARCH, RESOLVE, VERIFY, REPORT] = OBSERVATION_TOOLS.map((t) => t.name) as [string, string, string, string, string];
+const FORGED = { resolutionHandle: "A".repeat(43), mode: "publication_observation" };
 const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
 const modern = (id: unknown, method: string, params: object = {}) => ({ jsonrpc: "2.0", id, method, params: { ...params, _meta: META } });
 const legacy = (id: unknown, method: string, params?: object) => ({ jsonrpc: "2.0", id, method, ...(params && { params }) });
@@ -39,6 +40,7 @@ for (const kind of ["resolve4", "resolve6"]) {
 const LOOKED_UP = "LOOKUP resolve4 explorer.veraanchor.com\nLOOKUP resolve6 explorer.veraanchor.com\n";
 const UNREACHED = { kind: "transport", failure: "connection_failed", retryable: true };
 const BAD_VERSION = { kind: "invalid_input", error: { code: "version_id_invalid", field: "datasetVersionId" } };
+const UNKNOWN_FIELD = { kind: "invalid_input", error: { code: "unknown_field", field: null } };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Frame = Record<string, any>;
@@ -106,11 +108,11 @@ test("serving", parallel, async (t) => {
   await Promise.all([
     t.test("current revision: five tools in order, their release outcomes, no lookup and nothing on stderr, exit 0 at end of input", async () => {
       const c = launch();
-      c.write(modern(1, "tools/list"), call(2, CAPS), call(3, RESOLVE, { ...ref, datasetVersionId: "latest" }), call(4, RESOLVE, { ...ref, network: "mainnet", datasetVersionId: "1" }), call(5, VERIFY, ref), call(6, REPORT, ref));
-      await c.frames(6);
+      c.write(modern(1, "tools/list"), call(2, CAPS), call(3, RESOLVE, { ...ref, datasetVersionId: "latest" }), call(4, RESOLVE, { ...ref, network: "mainnet", datasetVersionId: "1" }), call(5, VERIFY, ref), call(6, REPORT, ref), call(7, VERIFY, FORGED));
+      await c.frames(7);
       c.child.stdin.end();
       const e = await c.end();
-      assert.equal(e.frames.length, 6);
+      assert.equal(e.frames.length, 7);
       assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
       const caps = outcome(byId(e.frames, 2));
       const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string };
@@ -119,8 +121,13 @@ test("serving", parallel, async (t) => {
         enabled: true, reasonCode: null, operations: { search: { supported: true, reasonCode: null }, resolve: { supported: true, reasonCode: null } },
       }));
       for (const id of [3, 4]) assert.deepEqual(outcome(byId(e.frames, id)), BAD_VERSION);
-      assert.equal(outcome(byId(e.frames, 5)).reasonCode, "operation_unsupported");
+      // The executable's own configuration: observation on both networks, by handle only.
+      assert.equal(caps.capabilitiesVersion, "va.evidence-mcp.capabilities.v5");
+      assert.deepEqual(caps.observation.networks, { testnet: { supported: true, reasonCode: null }, mainnet: { supported: true, reasonCode: null } });
+      assert.deepEqual(caps.tools.map((x: Frame) => x.state), ["available", "available", "available", "available", "unsupported"]);
+      assert.deepEqual(outcome(byId(e.frames, 5)), UNKNOWN_FIELD);
       assert.equal(outcome(byId(e.frames, 6)).reasonCode, "report_unavailable");
+      assert.deepEqual(outcome(byId(e.frames, 7)), { kind: "handle", status: "handle_expired" });
       assert.deepEqual([e.code, e.err], [0, ""]);
     }),
     ...["testnet", "mainnet"].flatMap((network) => ([["search", SEARCH, query], ["resolve", RESOLVE, ref]] as const).map(([word, tool, args]) => t.test(`release flags: a ${network} ${word} is dispatched, once, to Explorer's name`, async () => {
@@ -304,23 +311,25 @@ test("output failures and faults", parallel, async (t) => {
   ]);
 });
 
-test("production composition: identity pinned to the manifest, and nothing but a valid search or resolve touches a clock, timer or the network", async () => {
+test("production composition: identity pinned to the manifest, and nothing but a valid search, resolve or observation touches a clock, timer or the network", async () => {
   const { createProductionCore, SERVER_IDENTITY } = await import("../src/serve.ts");
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string; bin: Record<string, string> };
   assert.deepEqual(SERVER_IDENTITY, { name: "vera-evidence-mcp", version: pkg.version });
   assert.deepEqual(Object.keys(pkg.bin), [SERVER_IDENTITY.name]);
-  // The clock and the timers fault: starting, and every call but a valid search or resolve, needs neither the client's
-  // receipt clock nor a timer.
+  // The clock, the timers and the random source fault: starting, and every call but a valid search, resolve or observation,
+  // needs neither the client's receipt clock nor a timer nor a handle.
   const fault = (): never => { throw new Error("not expected"); };
   // So do Node's network parts: nothing is looked up or connected.
   const net = { resolver: fault, agent: fault, request: fault, rootCertificates: fault };
-  const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault, net });
+  const made = createProductionCore({ scheduler: { now: () => 0, set: fault, clear: fault }, utcNow: fault, net, randomBytes: fault });
   assert.ok(made.ok);
   for (const network of ["testnet", "mainnet"]) {
     for (const [tool, args, expected] of [
       [RESOLVE, { ...ref, network, datasetVersionId: "latest" }, BAD_VERSION],
       [RESOLVE, { ...ref, network: `${network} ` }, { kind: "invalid_input", error: { code: "network_invalid", field: "network" } }],
-      [VERIFY, { ...ref, network }, { kind: "client", status: "unsupported", reasonCode: "operation_unsupported", missing: ["qualified_verifier_release", "qualified_network"] }],
+      [VERIFY, { ...ref, network }, UNKNOWN_FIELD],
+      [VERIFY, { ...FORGED, network }, UNKNOWN_FIELD],
+      [VERIFY, { ...FORGED, resolutionHandle: "demo" }, { kind: "invalid_input", error: { code: "handle_invalid", field: "resolutionHandle" } }],
       [REPORT, { ...ref, network }, { kind: "client", status: "unsupported", reasonCode: "report_unavailable", missing: ["native_observation_report_profile"] }],
       [SEARCH, { ...query, network, q: "" }, { kind: "invalid_input", error: { code: "query_length", field: "q" } }],
       [SEARCH, { ...query, network, limit: 21 }, { kind: "invalid_input", error: { code: "limit_invalid", field: "limit" } }],
@@ -342,7 +351,7 @@ test("production composition: a search reaches Explorer once, on the network it 
   const start = () => {
     const f = fakeNet();
     const clock = manualScheduler();
-    const made = createProductionCore({ net: f.net, scheduler: clock, utcNow: () => "2026-12-21T00:00:00.000Z" });
+    const made = createProductionCore({ net: f.net, scheduler: clock, utcNow: () => "2026-12-21T00:00:00.000Z", randomBytes: () => assert.fail("a handle") });
     assert.ok(made.ok);
     assert.deepEqual([f.log, clock.set_], [[], []]);
     const { core } = made;
@@ -377,7 +386,7 @@ test("production composition: a search reaches Explorer once, on the network it 
   }
 });
 
-test("production composition: search, then resolve of the reference it returned, each one GET on its own network; a disabled or superseded version gives no facts", async () => {
+test("production composition: search, resolve of the reference it returned, observation of what that resolved, each one GET on its own network; a disabled or superseded version gives no facts and no handle", async () => {
   const { createProductionCore } = await import("../src/serve.ts");
   const D = "0d000000-0000-4000-8000-00000000000d";
   const NEXT = "2b222222-2222-4333-8444-55555555555f";
@@ -395,14 +404,17 @@ test("production composition: search, then resolve of the reference it returned,
   });
   const f = fakeNet();
   const clock = manualScheduler();
-  const made = createProductionCore({ net: f.net, scheduler: clock, utcNow: () => "2026-12-21T00:00:00.000Z" });
+  let drawn = 0;
+  const randomBytes = (n: number): Uint8Array => { drawn++; return Uint8Array.from({ length: n }, (_, i) => (drawn * 131 + i * 17) & 255); };
+  const made = createProductionCore({ net: f.net, scheduler: clock, utcNow: () => "2026-12-21T00:00:00.000Z", randomBytes });
   assert.ok(made.ok);
   const { core } = made;
+  const MIRRORS = { testnet: "testnet.mirrornode.hedera.com", mainnet: "mainnet-public.mirrornode.hedera.com" };
   // One read, answered with this body, sent as `from`.
   const read = async (tool: string, args: object, from: string, body: object) => {
     const sent = f.calls.length;
     const result = core.call(tool, args);
-    await tick();
+    for (let i = 0; i < 10 && f.calls.length === sent; i++) await tick();
     assert.equal(f.calls.length, sent + 1);
     const x = f.calls[sent];
     assert.ok(x !== undefined);
@@ -415,7 +427,7 @@ test("production composition: search, then resolve of the reference it returned,
     assert.ok(f.idle() && clock.timers.size === 0);
     return r.result.structuredContent as Frame;
   };
-  const paths: string[] = [];
+  const asked: [string, string][] = [];
   for (const [network, other] of [["testnet", "mainnet"], ["mainnet", "testnet"]] as const) {
     const found = await read(SEARCH, { ...query, network }, network, { network, items: [row(network)], count: 1, nextCursor: null });
     const chosen = found.outcome.candidates[0].ref as Frame;
@@ -424,20 +436,30 @@ test("production composition: search, then resolve of the reference it returned,
     assert.deepEqual([resolved.network, resolved.outcome.kind], [network, "publication_resolution"]);
     const { ref: named, publication, check } = resolved.outcome.observation;
     assert.deepEqual([named, publication.network, publication.entityId, check], [chosen, network, chosen.datasetVersionId, "not_independently_checked"]);
-    // The same reference for the two unsupported tools: no request.
+    // The handle leads to the one message that resolution named, on this network's Mirror. Explorer is not asked again.
+    const message = { topic_id: "0.0.7101", sequence_number: 4101, consensus_timestamp: "1700000000.123456789", message: "YWJj", chunk_info: null, running_hash: "SECRET" };
+    const handle = resolved.outcome.resolutionHandle as string;
+    const seen = await read(VERIFY, { resolutionHandle: handle, mode: "publication_observation" }, network, message);
+    assert.deepEqual([seen.network, seen.outcome.kind, seen.outcome.ref, seen.outcome.explorer.check], [network, "publication_observation", chosen, "not_independently_checked"]);
+    assert.deepEqual([seen.outcome.mirror.status, seen.outcome.mirror.observation.network, seen.outcome.mirror.observation.sequenceNumber], ["resolved", network, 4101]);
+    // The same reference is no way to an observation, and there is no report: no request.
     const sent = f.log.length;
-    for (const [tool, reason] of [[VERIFY, "operation_unsupported"], [REPORT, "report_unavailable"]] as const) {
+    for (const [tool, expected] of [[VERIFY, UNKNOWN_FIELD], [REPORT, { kind: "client", status: "unsupported", reasonCode: "report_unavailable", missing: ["native_observation_report_profile"] }]] as const) {
       const r = await core.call(tool, chosen);
-      assert.equal(r.kind === "result" && r.result.structuredContent.outcome.reasonCode, reason);
+      assert.deepEqual(r.kind === "result" && r.result.structuredContent.outcome, expected);
     }
     assert.equal(f.log.length, sent);
     const refused = async (from: string, body: object, outcome: object, remedy: string): Promise<void> => {
-      assert.deepEqual(await read(RESOLVE, chosen, from, body), { schemaVersion: "va.evidence-mcp.result.v1", tool: RESOLVE, network, outcome, remedy });
+      assert.deepEqual(await read(RESOLVE, chosen, from, body), { schemaVersion: "va.evidence-mcp.result.v2", tool: RESOLVE, network, outcome, remedy });
     };
     await refused(network, detail(network, { is_disabled: true }), { kind: "client", status: "denied", reasonCode: "public_scope_denied", missing: [] }, "none");
     await refused(network, detail(network, { dataset_version_id: NEXT, version: 2 }), { kind: "client", status: "stale_reference", reasonCode: "active_version_changed", missing: [] }, "select_again");
     await refused(other, detail(other), { kind: "source", source: "explorer", layer: "client_gate", status: "conflict", reasonCode: "network_header_mismatch" }, "none");
-    paths.push(`/v1/datasets?network=${network}&q=demo&visibility=public&limit=10`, ...Array<string>(4).fill(`/v1/datasets/demo?network=${network}`));
+    const E = "explorer.veraanchor.com";
+    const again = `/v1/datasets/demo?network=${network}`;
+    asked.push([E, `/v1/datasets?network=${network}&q=demo&visibility=public&limit=10`], [E, again], [MIRRORS[network], "/api/v1/topics/0.0.7101/messages/4101"], [E, again], [E, again], [E, again]);
   }
-  assert.deepEqual(f.calls.map((x) => [x.options.host, x.options.port, x.options.path]), paths.map((path) => ["explorer.veraanchor.com", 443, path]));
+  assert.deepEqual(f.calls.map((x) => [x.options.host, x.options.port, x.options.path]), asked.map(([host, path]) => [host, 443, path]));
+  // One handle for each resolution, and none for a refusal.
+  assert.equal(drawn, 2);
 });

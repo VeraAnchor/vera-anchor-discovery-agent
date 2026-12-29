@@ -1,17 +1,18 @@
-// Production composition: the Explorer transport, the Evidence Client, the accepted core, the stdio transport and the SDK
-// adapter, served by the SDK's serveStdio. Internal: loaded by the executable only. It adds no dispatch, parsing,
-// admission or deadline.
+// Production composition: the Explorer transport, the Evidence Client, the Mirror observer, the accepted core, the stdio
+// transport and the SDK adapter, served by the SDK's serveStdio. Internal: loaded by the executable only. It adds no
+// dispatch, parsing, admission or deadline.
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import {
   createExplorerDatasetClient, createPublicationObservationSnapshot, isStrictJsonText, parseDatasetRef, parseSearchInput,
 } from "@veraanchor/evidence-client";
 import type { Scheduler } from "./admission.ts";
 import type { Lifecycle } from "./lifecycle.ts";
+import { createMirrorObserver } from "./mirrorObserver.ts";
 import { SERVER_NAME } from "./schemas.ts";
 import { createSdkServing } from "./sdkServer.ts";
 import { createStdioTransport } from "./stdio.ts";
 import type { ByteSink, ByteSource } from "./stdio.ts";
-import { createGatedCore, QUALIFIED } from "./tools.ts";
+import { createGatedCore, OBSERVATION, QUALIFIED } from "./tools.ts";
 import type { CoreConstruction, CoreDeps, EvidenceCore, ObservationDeps, ObservationFlags, QualificationFlags } from "./tools.ts";
 import { createExplorerHttpTransport } from "./transportNode.ts";
 import type { NodeHttp, TransportDeps } from "./transportNode.ts";
@@ -23,25 +24,26 @@ export interface ServeHost {
   readonly stdin: ByteSource;
   readonly stdout: ByteSink;
   readonly scheduler: Scheduler;
-  // DNS, TLS and HTTP for the Explorer transport. Untouched until a qualified read is dispatched.
+  // DNS, TLS and HTTP for the Explorer and Mirror transports. Untouched until a qualified read is dispatched.
   readonly net: NodeHttp;
-  // UTC instant for the client's receipts. No result of the release build carries it.
+  // UTC instant for the client's receipts and the Mirror's answers. Only a publication observation carries it.
   readonly utcNow: () => string;
-  // Bytes from the platform's secure random source, for resolution handles. Untouched while observation is off.
+  // Bytes from the platform's secure random source, for resolution handles. Untouched until one is issued.
   readonly randomBytes: (n: number) => Uint8Array;
 }
 
 export type CoreHost = Pick<ServeHost, "scheduler" | "utcNow" | "net"> & Partial<Pick<ServeHost, "randomBytes">>;
 
-// Publication observation, as a test boundary only: production passes none, so it builds no observer and no handle store,
-// and this module does not import the Mirror modules. The observer comes in as its factory, createMirrorObserver.
+// Publication observation: the networks it is on for, and the observer as its factory. Production passes OBSERVATION and
+// createMirrorObserver. Without it a composition builds no observer and no handle store.
 export interface ObservationWiring {
   readonly networks: ObservationFlags;
   readonly createObserver: (deps: TransportDeps & { readonly mayRead: () => boolean }) => ObservationDeps["resolver"];
 }
 
 // The one composition. The same flags build the client and the gate, so an operation that is off is refused twice before
-// the transport. The flags parameter is a test boundary, as in createGatedCore: production passes QUALIFIED only.
+// the transport. The parameters after the first are a test boundary, as in createGatedCore: production passes the release
+// constants only.
 export function composeCore(host: CoreHost, flags: QualificationFlags, observation?: ObservationWiring): CoreConstruction {
   const { scheduler, utcNow, net, randomBytes } = host;
   let core: EvidenceCore | null = null;
@@ -69,7 +71,7 @@ export function composeCore(host: CoreHost, flags: QualificationFlags, observati
 }
 
 export function createProductionCore(host: CoreHost): CoreConstruction {
-  return composeCore(host, QUALIFIED);
+  return composeCore(host, QUALIFIED, { networks: OBSERVATION, createObserver: createMirrorObserver });
 }
 
 export function serve(core: EvidenceCore, host: ServeHost, life: Lifecycle): void {

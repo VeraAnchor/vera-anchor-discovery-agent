@@ -1,7 +1,7 @@
 // Resolution handles and publication observation through the composition (05 rows 43-50, 55, 59): the real Evidence
 // Client, core, Mirror observer and pinned verifier over fake connections and injected time and randomness. Offline: every
-// reply of either source is synthetic, and nothing is sent. Observation is enabled here only; the release build is
-// checked to keep it off.
+// reply of either source is synthetic, and nothing is sent. The production composition is checked to have observation on
+// for both networks, and a core without it to serve the first contract unchanged.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import "./fixtures/source-client.ts";
@@ -63,7 +63,12 @@ const seqPath = (n: Network, seq: number): string => `/api/v1/topics/${CASES[n].
 const input = (resolutionHandle: unknown): Record<string, unknown> => ({ resolutionHandle, mode: MODE });
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-function rig(networks: ObservationFlags = BOTH, createObserver: (deps: never) => Resolver = createMirrorObserver as never) {
+type Host = Parameters<typeof composeCore>[0];
+
+function rig(
+  networks: ObservationFlags = BOTH, createObserver: (deps: never) => Resolver = createMirrorObserver as never,
+  compose = (host: Host) => composeCore(host, QUALIFIED, { networks, createObserver: createObserver as never }),
+) {
   const f = fakeNet();
   const clock = manualScheduler();
   const wall = { ms: START, text: null as string | null, broken: false };
@@ -79,7 +84,7 @@ function rig(networks: ObservationFlags = BOTH, createObserver: (deps: never) =>
       return random.last;
     },
   };
-  const made = composeCore(host, QUALIFIED, { networks, createObserver: createObserver as never });
+  const made = compose(host);
   assert.ok(made.ok);
   const { core } = made;
   let next = 0;
@@ -974,14 +979,50 @@ test("a core cannot be built with observation where resolve is off, or without s
   assert.equal(f.calls.length, 0);
 });
 
-// ---- The release build ----
+// ---- The production composition, and a core without observation ----
 
-test("the release build: observation is off, verify and report are unsupported, no handle exists and no Mirror is read", async () => {
-  assert.deepEqual(OBSERVATION, { testnet: false, mainnet: false });
+test("the production composition: observation is on for both networks in one core, through a handle only, and reports stay unsupported", async () => {
+  assert.deepEqual(OBSERVATION, { testnet: true, mainnet: true });
+  const r = rig(undefined, undefined, createProductionCore);
+  assert.equal(r.core.tools, OBSERVATION_TOOLS);
+  const caps = (await r.call(CAPS, {})).structuredContent;
+  const o = caps.outcome;
+  assert.deepEqual([caps.schemaVersion, o.capabilitiesVersion, o.tools], [S.RESULT_SCHEMA_VERSION_V2, S.CAPABILITIES_VERSION_V5, S.toolStates(true, true, true)]);
+  assert.deepEqual((o.observation as { networks: object }).networks, { testnet: { supported: true, reasonCode: null }, mainnet: { supported: true, reasonCode: null } });
+  const report = { kind: "client", status: "unsupported", reasonCode: "report_unavailable", missing: [...S.REPORT_MISSING] };
+  const handles: string[] = [];
+  for (const n of NETWORKS) {
+    assert.equal((await r.outcome(SEARCH, { type: "dataset", network: n, q: "demo" }, { explorer: explorer(n, page(n)) })).kind, "search_results");
+    handles.push(await r.resolve(n));
+  }
+  // Both handles are live in the one core, and each reads its own network's Mirror.
+  for (const [i, n] of NETWORKS.entries()) {
+    const before = r.calls.length;
+    assert.deepEqual((await r.observe(handles[i], { [messagePath(n)]: row(n) })).structuredContent.outcome, observed(n, START, START));
+    assert.deepEqual(r.calls.slice(before).map((x) => x.options.host), [CASES[n].host]);
+    // No report, and no observation by reference or by a handle nobody was given: none of them reads anything.
+    assert.deepEqual(await r.outcome(REPORT, refOf(n)), report);
+    assert.deepEqual((await r.outcome(VERIFY, refOf(n))).kind, "invalid_input");
+    await isGone(r, FORGED);
+    assert.equal(r.calls.length, before + 1);
+  }
+  // Without usable publication evidence there is no handle, and so no way to the Mirror.
+  const asked = r.mirrorPaths().length;
+  const unpublished = wire("testnet", { publication_version_topic_id: null, publication_version_sequence_number: null, publication_version_message_id: null, publication_version_visibility: null });
+  const incomplete = await r.outcome(RESOLVE, refOf("testnet"), { explorer: explorer("testnet", unpublished) });
+  assert.deepEqual([incomplete.status, "resolutionHandle" in incomplete, r.mirrorPaths().length], ["incomplete", false, asked]);
+  r.core.close();
+  for (const handle of handles) await isGone(r, handle, "after the end of the session");
+  r.isIdle();
+});
+
+for (const [name, wiring] of [
+  ["no observation passed", undefined], ["observation off on both networks", { networks: { testnet: false, mainnet: false }, createObserver: createMirrorObserver }],
+] as const) test(`a core without observation (${name}): verify and report are unsupported, no handle exists and no Mirror is read`, async () => {
   const f = fakeNet();
   const clock = manualScheduler();
   const host = { net: f.net, scheduler: clock, utcNow: () => iso(START), randomBytes: (): Uint8Array => assert.fail("randomness was drawn") };
-  const made = createProductionCore(host);
+  const made = composeCore(host, QUALIFIED, wiring);
   assert.ok(made.ok);
   const { core } = made;
   assert.equal(core.tools, TOOLS);
@@ -1016,7 +1057,7 @@ test("the release build: observation is off, verify and report are unsupported, 
   assert.equal((await run(RESOLVE, refOf("testnet"), explorer("testnet", wire("testnet")))).outcome.kind, "publication_resolution");
   assert.equal(f.calls.some(isMirror), false);
   assert.ok(f.idle() && clock.timers.size === 0 && core.admission.active() === 0);
-  // Nothing the release build lists or reports mentions a handle or the observation contract.
+  // Nothing such a core lists or reports mentions a handle or the observation contract.
   assert.equal(/resolutionHandle|handle_expired|resolve_again|result\.v2|capabilities\.v5|mirrornode/i.test(JSON.stringify([TOOLS, caps])), false);
 });
 
@@ -1037,8 +1078,8 @@ test("capabilities under the handle contract: v5, the verify tool available, and
   assert.deepEqual(Object.keys(o), ["kind", "capabilitiesVersion", "server", "client", "tools", "observation", "limits"]);
   assert.equal((await r.call(CAPS, {})).content[0].text, result.content[0].text);
   assert.equal(r.calls.length, 0);
-  // The release build's value differs in exactly the version, the verify tool's state and that block.
-  const made = createProductionCore({ net: fakeNet().net, scheduler: manualScheduler(), utcNow: () => iso(START) });
+  // The value of a core without observation differs in exactly the version, the verify tool's state and that block.
+  const made = composeCore({ net: fakeNet().net, scheduler: manualScheduler(), utcNow: () => iso(START) }, QUALIFIED);
   assert.ok(made.ok);
   const released = await made.core.call(CAPS, {});
   assert.ok(released.kind === "result");
@@ -1077,7 +1118,7 @@ test("result bindings of the handle contract: an observation that is not of its 
     ["a handle answer with a network", P.handleExpiredOutcome()],
     ["a deadline answer with a network", P.deadlineOutcome()],
     ["a stop this server does not have", { kind: "observer", status: "stopped", reasonCode: "MIRROR_MESSAGE_NOT_FOUND", retryable: false }],
-    ["the release build's answer", P.verifyUnsupportedOutcome()],
+    ["the answer of a core without observation", P.verifyUnsupportedOutcome()],
   ];
   for (const [name, o, b] of refused) assert.deepEqual(build(o, b)?.structuredContent.outcome, internal, name);
   const gone = build(P.handleExpiredOutcome(), P.UNBOUND);

@@ -1,5 +1,5 @@
-// The Evidence Client's publication-observation resolver over the published verifier's Mirror resolver. Internal, and not
-// reachable from the running server. It checks the scope, renames fields, and supplies what the verifier leaves to its caller:
+// The Evidence Client's publication-observation resolver over the published verifier's Mirror resolver. Internal, and
+// used through a resolution handle only. It checks the scope, renames fields, and supplies what the verifier leaves to its caller:
 // a transport, cancellation and one deadline for the whole observation. Reading, reassembly, hashing and every judgement of
 // a reply are the verifier's.
 //

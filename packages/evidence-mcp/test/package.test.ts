@@ -51,9 +51,9 @@ test("the entry exports exactly the supported runtime names, unchanged from thei
   assert.equal(typeof tools.createGatedCore, "function");
   assert.equal("createGatedCore" in entry, false);
   assert.equal(JSON.stringify(entry.QUALIFIED), '{"testnet":{"search":true,"resolve":true},"mainnet":{"search":true,"resolve":true}}');
-  // Publication observation is off in the release build, and neither its flags, the handle contract's tool list nor the
-  // handle store can be reached from the package.
-  assert.equal(JSON.stringify(tools.OBSERVATION), '{"testnet":false,"mainnet":false}');
+  // Publication observation is qualified on both networks for the server. Neither its flags, the handle contract's tool
+  // list nor the handle store can be reached from the package.
+  assert.equal(JSON.stringify(tools.OBSERVATION), '{"testnet":true,"mainnet":true}');
   assert.equal(Object.isFrozen(tools.OBSERVATION), true);
   for (const name of ["OBSERVATION", "OBSERVATION_TOOLS", "createHandleStore"]) assert.equal(name in entry, false, name);
   // The executable's secure random source for handles is the platform's, named once.
@@ -127,9 +127,9 @@ test("the entry's import graph is its own seven modules: no SDK, adapter, transp
   for (const f of readdirSync(dir)) assert.equal(f !== "cli.ts" && closure(f).includes("cli.ts"), false, f);
   for (const f of ["sdkServer.ts", "serve.ts", "transportNode.ts"]) assert.equal(closure("cli.ts").includes(f), false, f);
   assert.equal(closure("serve.ts").includes("transportNode.ts"), true);
-  // The Mirror observer is not wired: no other module reaches it or its transport, the executable's composition included.
+  // The Mirror observer is wired in one place, the executable's composition: no other module reaches it or its transport.
   const mirror = ["mirrorObserver.ts", "mirrorTransport.ts"];
-  for (const f of readdirSync(dir)) if (!mirror.includes(f)) assert.deepEqual(closure(f).filter((x) => mirror.includes(x)), [], f);
+  for (const f of readdirSync(dir)) if (!mirror.includes(f)) assert.deepEqual(closure(f).filter((x) => mirror.includes(x)), f === "serve.ts" ? mirror : [], f);
   assert.deepEqual(closure("mirrorObserver.ts").filter((x) => mirror.includes(x)), mirror);
 
   // At run time, in a fresh child with an empty environment: every module resolved while the entry loads. The same

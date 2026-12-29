@@ -1,7 +1,7 @@
 // Tool descriptors and deterministic dispatch (S:37-115, R:52-80). Transport-neutral: no SDK, stream or process
 // access. The Evidence Client, its two parsers, the build identity and the scheduler are injected; this module imports
-// nothing from the client at runtime. In the release build no handle, cache or evidence state survives a call. A core
-// built with publication observation enabled, which only tests do, keeps resolution snapshots in its own bounded store
+// nothing from the client at runtime. A core built without publication observation keeps no handle, cache or evidence
+// state between calls. One built with it, as the server's is, keeps resolution snapshots in its own bounded store
 // (handles.ts) and serves the handle contract instead.
 import type { Admission, Scheduler } from "./admission.ts";
 import { createAdmission, supervise, withinBudget } from "./admission.ts";
@@ -73,8 +73,8 @@ export const TOOLS: readonly ToolDescriptor[] = deepFreeze([
   ),
 ]);
 
-// The same five tools under the handle contract. Listed only by a core built with publication observation enabled; the
-// release build lists TOOLS. Static text, like the list above.
+// The same five tools under the handle contract. Listed by a core built with publication observation enabled, as the
+// server's is; any other core lists TOOLS. Static text, like the list above.
 export const OBSERVATION_TOOLS: readonly ToolDescriptor[] = deepFreeze([
   descriptor(
     "vera.get_capabilities",
@@ -132,10 +132,13 @@ export interface ObservationFlags {
   readonly mainnet: boolean;
 }
 
-// Release state: publication observation is off on both networks. The verify tool stays unsupported, no handle is issued
-// and no Mirror is read. Not settable by argument, environment or file. Turning it on is a code change behind the
-// remaining release gate (README, "Resolution handles and publication observation").
-export const OBSERVATION: ObservationFlags = deepFreeze({ testnet: false, mainnet: false });
+// Release state: publication observation is qualified on both networks. The server's composition passes it, with the
+// observer (serve.ts). Not settable by argument, environment or file. It covers publication observation only: native
+// verification reports stay unsupported.
+export const OBSERVATION: ObservationFlags = deepFreeze({ testnet: true, mainnet: true });
+
+// A core that is given no observation flags has none: it issues no handle, reads no Mirror and its verify tool is unsupported.
+const NO_OBSERVATION: ObservationFlags = deepFreeze({ testnet: false, mainnet: false });
 
 // ---- Injected boundary ----
 
@@ -199,7 +202,7 @@ export interface EvidenceCore {
   // Never rejects and never throws. Validation and admission run synchronously, before the first await.
   call(name: unknown, args?: unknown, options?: CallOptions): Promise<CallOutcome>;
   // Releases what the core holds for its session: every resolution handle. None is issued or accepted afterwards.
-  // Idempotent, and nothing to do in the release build, which holds none.
+  // Idempotent, and nothing to do in a core without publication observation, which holds none.
   close(): void;
 }
 
@@ -312,6 +315,8 @@ function validate(tool: ToolName, args: object, deps: CoreDeps, limitInexact: bo
 
 // ---- Core ----
 
+// The package's own core: search and resolve as qualified, without publication observation, whose observer the package does
+// not export. The server's core is composed in serve.ts.
 export function createCore(deps: CoreDeps): CoreConstruction {
   return createGatedCore(deps, QUALIFIED);
 }
@@ -357,8 +362,8 @@ const boundOf = (s: ResolutionSnapshot): RequestBinding => (
 );
 
 // Both parameters after the first are test boundaries for simulated qualification. Production passes QUALIFIED and
-// leaves observation at OBSERVATION, which is off (serve.ts).
-export function createGatedCore(deps: CoreDeps, flags: QualificationFlags, observation: ObservationFlags = OBSERVATION): CoreConstruction {
+// OBSERVATION (serve.ts).
+export function createGatedCore(deps: CoreDeps, flags: QualificationFlags, observation: ObservationFlags = NO_OBSERVATION): CoreConstruction {
   let capabilities: Outcome;
   let advertised: { readonly [N in Network]: { readonly operations: { readonly [K in "search" | "resolve"]: { readonly supported: unknown } } } };
   let gate: QualificationFlags;
@@ -637,7 +642,7 @@ export function createGatedCore(deps: CoreDeps, flags: QualificationFlags, obser
     try {
       if (tool === "vera.get_capabilities") return { kind: "result", result: capabilitiesResult as ToolResult };
       if (tool === "vera.verify_public_evidence") {
-        // The release build: unsupported, with no handle, token, timer or read.
+        // Without observation: unsupported, with no handle, token, timer or read.
         if (observer === null || store === null) return finish(tool, bound, verifyUnsupportedOutcome());
         handedOff = true;
         return observeThrough(observer, store, v.value as string, startedAt, signal, () => permit.release());

@@ -1092,7 +1092,7 @@ test("no evidence state survives a call: the same core answers each request from
   assert.ok(second.kind === "result");
   assert.equal(second.result.structuredContent.outcome.status, "stale_reference");
   assert.equal(q.wire.requests.length, 2);
-  // `close` releases session state. This core, like the release build, holds none: closing it changes nothing.
+  // `close` releases session state. This core, without publication observation, holds none: closing it changes nothing.
   assert.deepEqual(Object.keys(q.core), ["tools", "admission", "call", "close"]);
   assert.equal(Object.isFrozen(q.core), true);
   q.core.close();

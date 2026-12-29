@@ -21,7 +21,7 @@ export interface Contract {
   readonly version: typeof RESULT_SCHEMA_VERSION | typeof RESULT_SCHEMA_VERSION_V2;
   readonly schemas: { readonly [T in ToolName]: JsonSchema };
 }
-// What the release build serves.
+// Served by a core without publication observation.
 export const RELEASE_CONTRACT: Contract = Object.freeze({ version: RESULT_SCHEMA_VERSION, schemas: OUTPUT_SCHEMAS });
 // Resolution handles and publication observation. Served only by a core built with observation enabled (tools.ts).
 export const HANDLE_CONTRACT: Contract = Object.freeze({ version: RESULT_SCHEMA_VERSION_V2, schemas: OBSERVATION_OUTPUT_SCHEMAS });

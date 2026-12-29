@@ -363,7 +363,7 @@ export const OUTPUT_SCHEMAS: { readonly [T in ToolName]: JsonSchema } = deepFree
 // ---- The handle contract: resolution handles and publication observation ----
 //
 // A second, separately versioned set of result schemas. A core serves it only when publication observation is enabled for
-// a network, which the release build never does (tools.ts OBSERVATION): there every schema above applies unchanged. Under
+// a network, as the server's is (tools.ts OBSERVATION). In any other core every schema above applies unchanged. Under
 // it resolve returns a resolutionHandle, and verify takes one and returns Explorer's assertion and the Mirror's
 // observation as two separate blocks. The other tools change in nothing but the version they carry.
 
