@@ -147,7 +147,7 @@ test("serving", parallel, async (t) => {
       await c.frames(3);
       c.child.stdin.end();
       const e = await c.end();
-      assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.1.0" } });
+      assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.1.1" } });
       assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
       assert.deepEqual(outcome(byId(e.frames, 2)), UNREACHED);
       assert.deepEqual([e.code, e.err], [0, LOOKED_UP]);

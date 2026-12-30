@@ -1,10 +1,16 @@
 {
   "name": "@veraanchor/evidence-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "mcpName": "io.github.VeraAnchor/evidence-mcp",
   "description": "Local read-only MCP server for public Vera Anchor Dataset evidence: search, exact version resolution and Hedera Mirror publication observation on testnet and mainnet. Observation is not verification. Reports are not available.",
   "license": "MIT",
   "author": "Vera Anchor",
   "homepage": "https://veraanchor.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VeraAnchor/vera-anchor-discovery-agent.git",
+    "directory": "packages/evidence-mcp"
+  },
   "keywords": [
     "mcp",
     "model-context-protocol",
