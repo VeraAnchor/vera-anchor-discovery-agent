@@ -9,8 +9,10 @@ publication, and what the public Hedera Mirror Node reports at that position.
 | [`@veraanchor/evidence-mcp`](https://www.npmjs.com/package/@veraanchor/evidence-mcp) | Ask from an MCP host such as Claude Code. A local, read-only server | [Evidence MCP README](packages/evidence-mcp/README.md) |
 | [`@veraanchor/evidence-client`](https://www.npmjs.com/package/@veraanchor/evidence-client) | Build your own integration. The typed library underneath the server; you supply the HTTPS transport | [Evidence Client README](packages/evidence-client/README.md) |
 
-Both are at version 0.1.0 and need Node.js 24. They read public data only: no Vera Anchor account, API key, wallet or
-payment is involved. The npm pages show the documentation as published with 0.1.0; the READMEs here may be newer.
+Evidence MCP is at version `0.1.1` and Evidence Client is at version `0.1.0`.
+Both require Node.js 24 and read public data only. No Vera Anchor account, API key,
+wallet or payment is required. The npm pages show the documentation for each
+published version. The READMEs here may be newer.
 
 **License:** these two packages are MIT licensed. **The rest of this repository is not**: see
 [Ownership and License](#ownership-and-license).
@@ -43,8 +45,8 @@ try this with.
 For Claude Code on Linux or WSL2, with Node.js 24 and `npx` on the `PATH`. Fetch the package once, then register it:
 
 ```sh
-npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0 < /dev/null
-claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0
+npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1 < /dev/null
+claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1
 ```
 
 The first command prints nothing and returns to the prompt. Then start Claude Code and run `/mcp`: `vera-evidence` should
