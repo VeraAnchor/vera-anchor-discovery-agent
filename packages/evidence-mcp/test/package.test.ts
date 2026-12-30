@@ -169,7 +169,9 @@ test("the live check is not a test file, is not packed and refuses to run withou
 test("the manifest is public, MIT, ESM, an explicit file list, with one bin, three exactly pinned dependencies and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
-  assert.equal(pkg.version, "0.1.0");
+  assert.equal(pkg.version, "0.1.1");
+  assert.equal(pkg.mcpName, "io.github.VeraAnchor/evidence-mcp");
+  assert.deepEqual(pkg.repository, { type: "git", url: "git+https://github.com/VeraAnchor/vera-anchor-discovery-agent.git", directory: "packages/evidence-mcp" });
   assert.equal(pkg.license, "MIT");
   assert.equal(pkg.type, "module");
   assert.deepEqual(pkg.exports, { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } });
@@ -184,7 +186,7 @@ test("the manifest is public, MIT, ESM, an explicit file list, with one bin, thr
   // One executable, which is not an export: it can be run but not imported by path.
   assert.deepEqual(pkg.bin, { "vera-evidence-mcp": "dist/cli.js" });
   assert.equal(readFileSync(at("../src/cli.ts"), "utf8").startsWith("#!/usr/bin/env node\n"), true);
-  for (const k of ["private", "peerDependencies", "optionalDependencies", "bundleDependencies", "main", "repository"]) {
+  for (const k of ["private", "peerDependencies", "optionalDependencies", "bundleDependencies", "main"]) {
     assert.equal(k in pkg, false, k);
   }
   // The published shrinkwrap holds the manifest's own pins and the qualified runtime graph, by registry integrity: seven
@@ -214,4 +216,21 @@ test("the manifest is public, MIT, ESM, an explicit file list, with one bin, thr
     assert.ok(["typescript", "@types/node"].includes(name), name);
     assert.match(version, /^[0-9]+\.[0-9]+\.[0-9]+$/, name);
   }
+});
+
+test("the MCP Registry manifest names this package, version and repository, over stdio, and is not packed", () => {
+  const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { name: string; version: string; mcpName: string; files: string[]; repository: { url: string; directory: string } };
+  const server = JSON.parse(readFileSync(at("../server.json"), "utf8")) as Record<string, unknown>;
+  const { description, ...rest } = server;
+  // The whole manifest but its description: no remote, argument, environment variable, header or secret can be added unseen.
+  assert.deepEqual(rest, {
+    $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    name: pkg.mcpName,
+    repository: { url: pkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, ""), source: "github", subfolder: pkg.repository.directory },
+    version: pkg.version,
+    packages: [{ registryType: "npm", registryBaseUrl: "https://registry.npmjs.org", identifier: pkg.name, version: pkg.version, transport: { type: "stdio" } }],
+  });
+  // The registry refuses a description over 100 characters.
+  assert.ok(typeof description === "string" && description.length >= 1 && description.length <= 100, String(description));
+  assert.equal(pkg.files.includes("server.json"), false);
 });

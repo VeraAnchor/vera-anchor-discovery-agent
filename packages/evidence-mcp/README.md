@@ -35,7 +35,7 @@ TLS-inspecting or mandatory proxy).
 It prints nothing and should return to the prompt:
 
 ```sh
-npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0 < /dev/null
+npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1 < /dev/null
 ```
 
 Doing this first keeps the download out of Claude Code's server start-up time limit.
@@ -43,7 +43,7 @@ Doing this first keeps the download out of Claude Code's server start-up time li
 **2. Register the server:**
 
 ```sh
-claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0
+claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1
 ```
 
 Always name the exact version. The package pins every dependency, direct and transitive, through its published
@@ -54,7 +54,7 @@ start; the controlled installation below starts without contacting the registry.
 
 > Call vera.get_capabilities and tell me what is supported on testnet and on mainnet.
 
-Expect `va.evidence-mcp.capabilities.v5`, server version `0.1.0`, search and resolve supported on both networks, both
+Expect `va.evidence-mcp.capabilities.v5`, server version `0.1.1`, search and resolve supported on both networks, both
 networks `supported` under `observation.networks`, and `vera.build_verification_report` listed as `unsupported`. Read
 `observation.networks` for publication observation: the nested `client` block describes the underlying library alone
 and reports `observe` as not implemented.
@@ -85,7 +85,7 @@ own and point the host at absolute paths:
 ```sh
 mkdir vera-evidence && cd vera-evidence
 npm init -y
-npm install --save-exact --ignore-scripts @veraanchor/evidence-mcp@0.1.0
+npm install --save-exact --ignore-scripts @veraanchor/evidence-mcp@0.1.1
 claude mcp add --transport stdio vera-evidence -- "$(command -v node)" "$PWD/node_modules/@veraanchor/evidence-mcp/dist/cli.js"
 ```
 
@@ -201,11 +201,14 @@ Dataset can be resolved.
 
 | | State |
 |---|---|
-| Claude Code on Linux and on WSL2 (host and server on the same side) | Tested: all five tools, both networks |
-| VS Code Copilot | Not qualified. In the one recorded session it listed the five tools and reported the dotted tool names as invalid, and no tool call was made. The cause was not established, so whether it can use the tools is unknown |
+| Claude Code on Linux and on WSL2 (host and server on the same side) | Tested: all five tools, both networks. With the published 0.1.0, the [recheck workflow](#recheck-a-citation-you-received) was completed for an exact mainnet citation in two tool calls |
+| VS Code Copilot | Not qualified: no successful tool call has been shown. VS Code itself started the server, found the five tools and warned about their dotted names. In Copilot's own runtime the server refused to start, with exit code 2 and `environment_refused`; which variable caused it was not established. The name warnings are not known to be related |
 | Other MCP hosts | Not tested |
 | macOS, Windows without WSL | Not tested |
 | Node.js | 24 only. The server refuses to start on any other major version |
+
+These host tests used 0.1.0. Release 0.1.1 changes package metadata, documentation and the version the server reports; its
+tools, schemas, network behaviour and dependencies are those of 0.1.0.
 
 The interface is identified by `va.evidence-mcp.result.v2` and `va.evidence-mcp.capabilities.v5`. A `0.x` release may
 change it; a change to the wire contract comes with a new contract identifier.
@@ -598,6 +601,9 @@ the bin executable on install either way.
 The published `npm-shrinkwrap.json` is generated from the manifest alone, outside the workspace, and lists the runtime
 packages only. The workspace's own installs follow the root lockfile and do not read it. It must be regenerated whenever a
 dependency pin changes; a test compares it with the manifest.
+
+`server.json` describes this package for the official MCP Registry and is not packed. Its name must equal `mcpName` in
+`package.json`, and both of its versions must equal the package version; a test compares them.
 
 TypeScript consumers need the `DOM` library or Node declarations for `AbortSignal`.
 
