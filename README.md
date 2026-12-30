@@ -1,4 +1,91 @@
-# Vera Anchor Explorer Agent
+# Vera Anchor Evidence MCP and Evidence Client
+
+Read-only tools for looking up **public Vera Anchor Dataset evidence**. Someone cites an exact Dataset version; you check
+whether Vera Anchor Explorer still lists that version as the active one, which Hedera message it names as the
+publication, and what the public Hedera Mirror Node reports at that position.
+
+| Package | Use it to | Documentation |
+|---|---|---|
+| [`@veraanchor/evidence-mcp`](https://www.npmjs.com/package/@veraanchor/evidence-mcp) | Ask from an MCP host such as Claude Code. A local, read-only server | [Evidence MCP README](packages/evidence-mcp/README.md) |
+| [`@veraanchor/evidence-client`](https://www.npmjs.com/package/@veraanchor/evidence-client) | Build your own integration. The typed library underneath the server; you supply the HTTPS transport | [Evidence Client README](packages/evidence-client/README.md) |
+
+Both are at version 0.1.0 and need Node.js 24. They read public data only: no Vera Anchor account, API key, wallet or
+payment is involved. The npm pages show the documentation as published with 0.1.0; the READMEs here may be newer.
+
+**License:** these two packages are MIT licensed. **The rest of this repository is not**: see
+[Ownership and License](#ownership-and-license).
+
+**Looking for the Hedera bounty project?** The wallet-paid Explorer Agent is a separate, earlier application, described
+under [Legacy: Vera Anchor Explorer Agent](#legacy-vera-anchor-explorer-agent).
+
+## Who it is for
+
+- **You received a citation** to a Vera Anchor Dataset and want to look up that exact version, not just whichever is active.
+- **You publish or reuse a public Dataset** and want to give readers a reference they can recheck.
+- **You are building a tool** that needs strict, typed access to the same public records.
+
+## Example: recheck a citation
+
+A colleague's README cites a derived Dataset with four fields: type, network, Dataset key and version ID.
+
+1. You paste the citation into Claude Code with the
+   [recheck prompt](packages/evidence-mcp/README.md#recheck-a-citation-you-received).
+2. **Resolve:** Explorer reports whether that exact version is active and names its Hedera message.
+3. **Observe:** the Mirror Node reports the message at that position: its topic, sequence number, consensus time, length
+   and SHA3-512 digest.
+4. You see Explorer's claims and the Mirror's report as separate parts, with a list of what was not checked.
+
+The Evidence MCP README has a [complete citation](packages/evidence-mcp/README.md#cite-an-exact-dataset-version) you can
+try this with.
+
+## Install
+
+For Claude Code on Linux or WSL2, with Node.js 24 and `npx` on the `PATH`. Fetch the package once, then register it:
+
+```sh
+npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0 < /dev/null
+claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.0
+```
+
+The first command prints nothing and returns to the prompt. Then start Claude Code and run `/mcp`: `vera-evidence` should
+be connected with five tools. The [quick start](packages/evidence-mcp/README.md#quick-start-with-claude-code) explains
+each step, and [Compatibility](packages/evidence-mcp/README.md#compatibility) says which hosts have been tested.
+
+To use the library instead: `npm install --save-exact @veraanchor/evidence-client@0.1.0`.
+
+## What you can inspect, and what stays unchecked
+
+| Source | What you see | What it does not show |
+|---|---|---|
+| Vera Anchor Explorer | The active version of a public Dataset and the Hedera message it names | That anyone checked the claim. It is Explorer's own statement |
+| Hedera Mirror Node | The message at that position, by digest, length and time | That the message is about the Dataset, or that consensus was authenticated |
+| Your own copy of the files | Nothing. These packages read no Dataset files | Checking a copy needs separately authorized evidence and a separate local verification |
+
+**An observation is not verification.** Contents, ownership and scientific validity are not checked, and verification
+reports are not available in this release. Only the active version of a Dataset can be resolved, so a citation can stop
+resolving when a newer version becomes active. A wrong version, key or network can give the same `stale_reference` result:
+check the citation first, and do not swap in another version.
+
+## What is in this repository
+
+| Path | What it is | License |
+|---|---|---|
+| `packages/evidence-mcp/` | Evidence MCP, current | [MIT](packages/evidence-mcp/LICENSE) |
+| `packages/evidence-client/` | Evidence Client, current | [MIT](packages/evidence-client/LICENSE) |
+| `apps/agent-api/`, `apps/web/` | The legacy Explorer Agent: API, payment workflow, MCP tools and web app | Not MIT. All rights reserved |
+| Everything else, including `packages/hashing-core/` and `packages/proof-core/` | Not a dependency of the two evidence packages | Not MIT. All rights reserved |
+
+---
+
+## Legacy: Vera Anchor Explorer Agent
+
+> **Historical documentation.** This section keeps the original text of the Hedera bounty submission and was not
+> rechecked for the evidence packages above. Neither package needs this application, its environment variables, a wallet
+> or a payment.
+>
+> The tool names are similar but the servers are different: `vera.search_evidence` belongs to this legacy agent, and
+> `vera.search_public_evidence` belongs to Evidence MCP. The frontend files listed below under `src/` are now in
+> `apps/web/src/`.
 
 A Hedera-powered MCP/x402 proof agent for searching public evidence, verifying HCS proof chains, and exporting deterministic proof bundles after wallet-gated HBAR payment.
 
@@ -6,7 +93,7 @@ Built for the **Hedera AI Agent Bounty — Week 3: MCP or x402 Agent**.
 
 ---
 
-## What It Does
+### What It Does
 
 Vera Anchor Explorer Agent moves users from natural-language evidence discovery to reviewer-ready proof export.
 
@@ -29,7 +116,7 @@ Free inspection → selected evidence → HCS/Mirror verification → exact HBAR
 
 ---
 
-## Why It Matters
+### Why It Matters
 
 Scientific, computational, and dataset-derived outputs are often hard to independently review. Vera Anchor Explorer Agent makes those records easier to inspect by combining structured public evidence records, deterministic retrieval and scoring, Hedera HCS receipt metadata, Mirror Node verification, MCP audit trails, and reviewer-friendly bundle generation.
 
@@ -37,7 +124,7 @@ The goal is not only to let an AI agent use Hedera — each agent action is boun
 
 ---
 
-## Bounty Category
+### Bounty Category
 
 **Week 3: MCP or x402 Agent**
 
@@ -48,7 +135,7 @@ This project combines both patterns:
 
 ---
 
-## Architecture
+### Architecture
 
 ```
 Vite frontend
@@ -74,7 +161,7 @@ Vite frontend
 
 ---
 
-## Hedera Integration
+### Hedera Integration
 
 The backend exposes a deterministic Explorer Agent API rather than raw Hedera Agent Kit tools. Integration is isolated through a restricted adapter for:
 
@@ -96,7 +183,7 @@ The design intentionally avoids raw Agent Kit client exposure, arbitrary tool ex
 
 ---
 
-## MCP Tool Surface
+### MCP Tool Surface
 
 Six tools are exposed over JSON-RPC stdio, each with strict Zod input schemas:
 
@@ -111,7 +198,7 @@ Six tools are exposed over JSON-RPC stdio, each with strict Zod input schemas:
 
 ---
 
-## x402-Style Payment Flow
+### x402-Style Payment Flow
 
 Search and inspection are free. Payment is required only for durable proof bundle generation.
 
@@ -128,7 +215,7 @@ Search and inspection are free. Payment is required only for durable proof bundl
 
 ---
 
-## Safety and Policy Model
+### Safety and Policy Model
 
 **Allowed by default:**
 
@@ -149,7 +236,7 @@ Search and inspection are free. Payment is required only for durable proof bundl
 
 ---
 
-## Deterministic Audit Model
+### Deterministic Audit Model
 
 Every MCP tool call is wrapped in an audit service that records the tool name, input hash, output hash, action/request/session IDs, client reference, actor/org context, latency, terminal state, and sanitized error metadata.
 
@@ -157,7 +244,7 @@ Inputs and outputs are hashed using canonical JSON + SHA3-512, keeping tool exec
 
 ---
 
-## Query Planning and Retrieval
+### Query Planning and Retrieval
 
 ```
 Raw user language
@@ -174,7 +261,7 @@ Domain-bearing terms (disease names, tissues, donor IDs, dataset keys, platform 
 
 ---
 
-## Proof-Chain Verification
+### Proof-Chain Verification
 
 The proof inspector surfaces structured verification data including subject type and ID, evidence title, network, HCS transaction and topic IDs, Mirror transaction result, consensus timestamp, sequence number, running hash, payer account ID, and verification warnings.
 
@@ -182,7 +269,7 @@ The agent verifies receipt-level metadata only — it does not decrypt private p
 
 ---
 
-## Repository Structure
+### Repository Structure
 
 ```
 apps/agent-api/src/
@@ -214,7 +301,7 @@ src/
 
 ---
 
-## Environment Variables
+### Environment Variables
 
 **Backend (`apps/agent-api/.env`):**
 
@@ -245,7 +332,7 @@ VITE_WALLETCONNECT_PROJECT_ID=...
 > Do not commit private keys, operator credentials, or production secrets.
 
 
-## Live Demo — Judge Walkthrough
+### Live Demo — Judge Walkthrough
 
 **Recommended path:**
 
@@ -267,7 +354,7 @@ Then choose **Use this record** on an evidence card and step through the proof-c
 
 ---
 
-## Testnet Demo Checklist
+### Testnet Demo Checklist
 
 ```
 [ ] Frontend loads without console-blocking errors
@@ -284,7 +371,7 @@ Then choose **Use this record** on an evidence card and step through the proof-c
 
 ---
 
-## Known Limitations
+### Known Limitations
 
 - The demo uses public Vera Anchor evidence surfaces and testnet-oriented flows
 - HCS verification returns receipt-level metadata; encrypted payload contents are not decrypted

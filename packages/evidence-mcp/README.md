@@ -1,7 +1,10 @@
 # @veraanchor/evidence-mcp
 
-A local, read-only [Model Context Protocol](https://modelcontextprotocol.io) server for **public Vera Anchor Dataset
-evidence**. It runs on your machine over stdio and gives an MCP host three things, on Hedera testnet and mainnet:
+Someone cited a Vera Anchor Dataset. Check whether Explorer still lists that exact version as the active one, and what
+Hedera's public Mirror Node reports for the message it names.
+
+This is a local, read-only [Model Context Protocol](https://modelcontextprotocol.io) server for **public Vera Anchor
+Dataset evidence**. It runs on your machine over stdio and gives an MCP host three things, on Hedera testnet and mainnet:
 
 1. **Search** the public Vera Anchor Explorer for Datasets.
 2. **Resolve** one exact Dataset version to the publication record Explorer reports for it.
@@ -13,6 +16,15 @@ nothing ties the observed message to the Dataset. Verification reports are not a
 
 No Vera Anchor account, API key, wallet or database is needed, and the server has no configuration. It only reads
 public data.
+
+**Where to start**
+
+| You want to | Go to |
+|---|---|
+| Recheck a citation, or try one with a known example | Steps 1 and 2 of the [quick start](#quick-start-with-claude-code), then [Recheck a citation you received](#recheck-a-citation-you-received) |
+| Look for public Datasets | The whole [quick start](#quick-start-with-claude-code) |
+| Cite a version so that others can recheck it | [Write a citation](#write-a-citation) |
+| Know what a result does and does not mean | [What you need to know](#what-you-need-to-know) |
 
 ## Quick start with Claude Code
 
@@ -47,7 +59,8 @@ networks `supported` under `observation.networks`, and `vera.build_verification_
 `observation.networks` for publication observation: the nested `client` block describes the underlying library alone
 and reports `observe` as not implemented.
 
-**4. Search, resolve, observe.** For example:
+**4. Search, resolve, observe.** If you already hold a citation, skip the search and
+[recheck it](#recheck-a-citation-you-received). Otherwise, for example:
 
 > Search testnet for datasets matching "genomics" and list each candidate with its exact key and version ID. Resolve
 > the first one using exactly the reference the search returned, then observe its publication with the handle from
@@ -85,7 +98,9 @@ An Explorer link opens whichever version is active at the time. To cite one vers
 four-field reference that `vera.resolve_public_evidence` takes. Anyone with this server can then recheck that
 version, without searching, for as long as it stays the active one.
 
-**If you are citing:** each `vera.search_public_evidence` candidate has a `ref` and an `explorerUrl`. Check that the
+### Write a citation
+
+Each `vera.search_public_evidence` candidate has a `ref` and an `explorerUrl`. Check that the
 candidate is the version you used, then copy both unchanged. Credit the upstream source separately, under its own citation
 and licence terms. For a README or supplement:
 
@@ -108,8 +123,10 @@ listed in Vera Anchor Explorer on Hedera mainnet. The link opens the active vers
 
 Never put a `resolutionHandle` in a citation. It expires after 300 seconds and works only in the server that issued it.
 
-**If you are rechecking a citation:** set up the server as in the [quick start](#quick-start-with-claude-code), then paste
-this prompt followed by the JSON from the citation:
+### Recheck a citation you received
+
+Set up the server as in the [quick start](#quick-start-with-claude-code), then paste this prompt followed by the JSON from
+the citation. To try it without a citation of your own, use the JSON in the example above:
 
 ```text
 Use only the vera-evidence tools and the exact Dataset reference below. Do not search, change
@@ -131,7 +148,7 @@ the Mirror returned a message there. A newer version may have become active sinc
 
 | If you get | Do this |
 |---|---|
-| `stale_reference` | Compare all four fields with the citation, the network included. If they match, another version is active and this release cannot recheck the cited one. That does not make the cited version invalid. Ask whoever cited it. The `select_again` remedy leads to a different version, not to the cited one |
+| `stale_reference` | The reference as supplied does not currently resolve as the active version. Compare all four fields with the citation, the network included. If they match, the cited version may have been superseded, or the citation itself may name the wrong version, key or network. The result does not say which, and this release cannot recheck a version that is not active. That does not make the cited version invalid. Ask whoever cited it. Do not swap in another version or network: the `select_again` remedy leads to a different version, not to the cited one |
 | `handle_expired` | Resolve the same reference again |
 | Mirror `unavailable` | The Mirror gave no usable answer; the reason code says why. Try again later |
 | Mirror `conflict` | The Mirror's answer contradicts the locator or reports a failed transaction. Ask whoever cited it |
@@ -170,7 +187,7 @@ admits 512). Search returns at most 20 candidates. Each call has a ten-second bu
 | `publication_resolution` | Explorer reports this active version and its Hedera locator | Anyone checked the ledger, the contents or the owner |
 | `publication_observation`, Mirror `resolved` | The Mirror returned one message at that topic and sequence number, with this digest, length and time | The message is about the Dataset, or the Dataset is verified |
 | Mirror `unavailable` or `conflict` | A completed observation with that answer | A server error |
-| `stale_reference` | Another version is active now; search again | The earlier version was invalid |
+| `stale_reference` | The supplied reference does not currently resolve as the active version. It may have been superseded, or its version ID, key or network may be wrong | The cited version was invalid, or the active version can stand in for it |
 | `report_unavailable` | Reports are not built in this release | The Dataset failed a check |
 
 Every observation lists its own `checkedClaims`, `uncheckedClaims` and `limitations`. Explorer data is Explorer's
@@ -185,7 +202,7 @@ Dataset can be resolved.
 | | State |
 |---|---|
 | Claude Code on Linux and on WSL2 (host and server on the same side) | Tested: all five tools, both networks |
-| VS Code Copilot | Not compatible as tested: it listed the tools but rejected the dotted tool names in the tested configuration |
+| VS Code Copilot | Not qualified. In the one recorded session it listed the five tools and reported the dotted tool names as invalid, and no tool call was made. The cause was not established, so whether it can use the tools is unknown |
 | Other MCP hosts | Not tested |
 | macOS, Windows without WSL | Not tested |
 | Node.js | 24 only. The server refuses to start on any other major version |
@@ -450,7 +467,7 @@ Known limits, both inherited from the transport's backpressure:
   |---|---|
   | The named version, active and enabled, with its own publication | `publication_resolution`, always `not_independently_checked` |
   | A disabled Dataset, or one that is not public | `denied` / `public_scope_denied` |
-  | Another active version | `stale_reference` / `active_version_changed`. The newer version is not named: search again |
+  | Another active version | `stale_reference` / `active_version_changed`. The active version is not named. Despite the reason code, this does not show that the supplied version was ever active: check the reference, the network included |
   | The named version, but no usable publication of its own | `incomplete`, with the reason |
   | No `is_disabled` value | `unavailable` / `enabled_state_unavailable`. The value is never assumed |
 
@@ -550,7 +567,7 @@ owner were verified. There is no verdict, score or policy decision.
 **Tested how.** Before it was enabled, one resolution and one observation were run on each network against the public Explorer
 and Mirror, one network per process. Both resolved, each with a message, a chunk window and a transaction read. A Mirror 404,
 a conflict, a 429, a failed transaction, a locator that names a later chunk and the expiry of a handle were tested offline with
-synthetic replies only. Of MCP hosts, only Claude Code has been tested; see "Compatibility" above.
+synthetic replies only. Of MCP hosts, only Claude Code has completed tool calls in our tests; see "Compatibility" above.
 
 ## Assurance limits
 
