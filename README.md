@@ -9,7 +9,6 @@ publication, and what the public Hedera Mirror Node reports at that position.
 | [`@veraanchor/evidence-mcp`](https://www.npmjs.com/package/@veraanchor/evidence-mcp) | Ask from an MCP host such as Claude Code. A local, read-only server | [Evidence MCP README](packages/evidence-mcp/README.md) |
 | [`@veraanchor/evidence-client`](https://www.npmjs.com/package/@veraanchor/evidence-client) | Build your own integration. The typed library underneath the server; you supply the HTTPS transport | [Evidence Client README](packages/evidence-client/README.md) |
 
-Evidence MCP is at version `0.1.1` and Evidence Client is at version `0.1.0`.
 Both require Node.js 24 and read public data only. No Vera Anchor account, API key,
 wallet or payment is required. The npm pages show the documentation for each
 published version. The READMEs here may be newer.
@@ -42,18 +41,12 @@ try this with.
 
 ## Install
 
-For Claude Code on Linux or WSL2, with Node.js 24 and `npx` on the `PATH`. Fetch the package once, then register it:
+- **Evidence MCP:** Follow the [Claude Code quick start](packages/evidence-mcp/README.md#quick-start-with-claude-code)
+  for installation and registration. See [host compatibility](packages/evidence-mcp/README.md#compatibility).
+- **Evidence Client:** Follow the [library installation instructions](packages/evidence-client/README.md)
+  to integrate the client into your own application.
 
-```sh
-npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1 < /dev/null
-claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1
-```
-
-The first command prints nothing and returns to the prompt. Then start Claude Code and run `/mcp`: `vera-evidence` should
-be connected with five tools. The [quick start](packages/evidence-mcp/README.md#quick-start-with-claude-code) explains
-each step, and [Compatibility](packages/evidence-mcp/README.md#compatibility) says which hosts have been tested.
-
-To use the library instead: `npm install --save-exact @veraanchor/evidence-client@0.1.0`.
+Each package README provides its version-pinned installation commands.
 
 ## What you can inspect, and what stays unchecked
 
