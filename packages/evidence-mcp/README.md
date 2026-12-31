@@ -199,6 +199,124 @@ the handle), and `error` when the check itself failed. stderr is for people.
   in the reference, Explorer or the Mirror shows which Dataset was meant. Compare it with a copy you obtained separately.
 - **What stays unchecked** is what the previous section lists. `uncheckedClaims` in the output repeats it.
 
+### Check files you received against their citation
+
+Someone sends you a folder of files, its `bundle.json` and a citation. The files can be a genuine release and the citation can
+name a genuine publication, and the two can still be different releases of the same Dataset. Checking each on its own does not
+show that.
+
+[`recheck-delivery.mjs`](https://github.com/VeraAnchor/vera-anchor-discovery-agent/blob/main/packages/evidence-mcp/examples/recheck-delivery.mjs)
+is an example script that checks them together, against what **you** expect:
+
+| Check | Compared with | Where |
+|---|---|---|
+| `citation`: all four fields are the same | Your copy of the citation | Locally |
+| `policy`: the files match the bundle, and the bundle is the release you expect | Your release record | Locally |
+| `inventory`: the folder holds exactly the expected files | Your release record | Locally |
+| `publication`: the cited version is active, and the Mirror returned a message where Explorer says | Your copy of the citation | Explorer and Mirror |
+| `fingerprint`: Explorer's Dataset fingerprint is the one recomputed from your files | The files that passed | Locally |
+
+The first three concern your copy and the fourth concerns the public record. Only the last connects the two. The public
+lookup happens only if the first three pass. It sends the citation's identifiers and the publication's position, never a
+file, a file name or a digest of your files.
+
+**1. Get your expectations from somewhere other than the delivery.** You need two files of your own, about the same release:
+
+- **`mine/citation.json`**: the four-field reference, from the published paper, your catalogue or an earlier approval.
+- **`mine/release.json`**: the Dataset key, the expected `bundle_digest`, the list of files and your policy. The verifier's guide
+  [describes each field](https://github.com/VeraAnchor/vera-anchor-verifier/blob/v0.5.4/docs/dataset-recipient.md#what-you-must-already-hold),
+  and its package has a complete example in `examples/dataset-recipient/trusted/`.
+
+Ask the publisher for the digest, the file list and the citation of that release over a channel you already trust, such as a
+signed notice, a contract annex or a call. Keep both files where the sender cannot write. **Do not copy them from the delivery:
+a delivery that supplies its own expectations always passes.** The script refuses the obvious cases, such as one file given
+as both, but it cannot tell where a file's contents came from. Without a source of your own, it cannot tell you
+whether this is the delivery you were meant to get.
+
+**Which network.** `mine/citation.json` always names one, and the received citation must name the same. In `mine/release.json`
+the network (`hedera_network`) is optional, and the verifier's example leaves it out:
+
+- **Without it**, your two files are checked against each other only for the same Dataset key. The network then rests on your
+  citation alone.
+- **With it**, it must also equal the network in your citation. If not, the result is `expectations_disagree` and nothing is
+  looked up. Set it in both `intent.subject` and `policy.subject`, because the policy does not pass with it in only one.
+
+Either way this compares your own two files. It does not show which network the delivered files or bundle belong to. All four citation
+fields, the Dataset key, the `bundle_digest`, the list of files and the network, if you set it, must come from your trusted
+source. The policy is your own decision.
+
+**2. Install.** You need Node.js 24. In the `vera-evidence` directory of the [controlled installation](#controlled-installation), add the verifier:
+
+```sh
+npm install --save-exact --ignore-scripts @veraanchor/verifier@0.5.4
+```
+
+Copy `recheck-delivery.mjs` and
+[`recheck-citation.mjs`](https://github.com/VeraAnchor/vera-anchor-discovery-agent/blob/main/packages/evidence-mcp/examples/recheck-citation.mjs)
+there, both from the same revision. Neither is part of the npm package.
+
+**3. Run**, with your files in `mine/` and what you received in `received/`:
+
+```sh
+node recheck-delivery.mjs \
+  --server node_modules/@veraanchor/evidence-mcp/dist/cli.js \
+  --verifier node_modules/@veraanchor/verifier \
+  --expected-citation mine/citation.json \
+  --expected-release mine/release.json \
+  --citation received/citation.json \
+  --bundle received/bundle.json \
+  --files received/files
+```
+
+Keep the received citation and bundle outside the `--files` folder, or list them in your inventory; otherwise they count as unexpected files.
+
+**4. Read the result.** stdout is one JSON line with the overall `result`, the `reasons` against it, and each check from the
+table separately. stderr says what to do about each reason. The report names delivered files relative to their folder; it
+holds no file contents, absolute paths or handles.
+
+| Exit code | `result` | It means | Do this |
+|---|---|---|---|
+| 0 | `corresponds` | Every check in the table succeeded | Use the checked bytes, as below |
+| 2 | `not_established` | Nothing was shown to differ, but a required check has no usable answer: the citation is stale or not found, a source is unavailable or contradicts itself, or your policy needs evidence you did not supply | Do not treat it as a match. The local results still stand on their own. Try again, or ask the publisher |
+| 3 | `mismatch` | Something was shown to differ: `citation_differs`, `release_differs`, `inventory_differs` or `fingerprint_differs` | Do not use the files as the cited release. Ask the sender about the part named |
+| 64 | `invalid_input` | An argument or a file cannot be used, or your two files disagree with each other; `error` says which. Nothing was looked up | Correct it |
+| 70 | `check_failed` | The check could not run, for example because a package is not where you said | Correct the setup |
+
+Gate on exit code 0 alone. Any other code, a timeout or a killed process is not a match.
+
+- **`citation_differs`** means that the sender cites something other than what you expect, even if both are real. Do not
+  replace your citation with theirs to make it pass.
+- **`fingerprint_differs`** means that the files are the release in your record, but Explorer lists other content for your citation.
+  Your own two files may describe different releases.
+- **A stale citation is not a bad one.** Only the active version can be looked up, so a delivery that gives 0 today can give 2
+  once a newer version is active.
+
+**5. Use the bytes that were checked.** The files on disk can change after the check. To work on exactly what passed, call
+the script from your own, in the same process, and do not read the folder again:
+
+```js
+import { recheckDelivery } from "./recheck-delivery.mjs";
+
+const { report, files } = await recheckDelivery({
+  server: "node_modules/@veraanchor/evidence-mcp/dist/cli.js",
+  verifier: "node_modules/@veraanchor/verifier",
+  expectedCitation: "mine/citation.json",
+  expectedRelease: "mine/release.json",
+  citation: "received/citation.json",
+  bundle: "received/bundle.json",
+  files: "received/files",
+});
+if (files === null) throw new Error(report.result);
+for (const [path, bytes] of files) console.log(path, bytes.length); // a Map of relative path to Uint8Array
+```
+
+**What a 0 does not show.** It says that these files, your expectations and Explorer's current record of the cited version agree.
+It does not show who made or owns the Dataset, that its contents are scientifically valid, or that consensus was
+authenticated. Explorer supplies both the fingerprint and the message's position, and nothing independently ties that message
+to the Dataset or a transaction to the message. A version that is no longer active cannot be checked this way. Files are held in memory: at most
+256 files of 64 MiB each and 1,024 folder entries. To check the files alone, without any lookup, use the
+[verifier's own recipient check](https://github.com/VeraAnchor/vera-anchor-verifier/blob/v0.5.4/docs/dataset-recipient.md).
+
 ## What you need to know
 
 **Network reads.** The server contacts exactly three public hosts, over HTTPS, with no credentials or cookies, and only

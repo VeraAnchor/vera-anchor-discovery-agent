@@ -35,7 +35,7 @@ const HINTS = {
 };
 
 // A failure of this check itself, by fixed code. Never carries input, a path or a server's text.
-class Stop extends Error {
+export class Stop extends Error {
   constructor(result, code, field = null) {
     super(code);
     this.result = result;
@@ -46,7 +46,7 @@ const invalid = (code, field) => new Stop("invalid_reference", code, field);
 const failed = (code) => new Stop("not_established", code);
 
 // The Evidence Client the server itself uses, for its strict JSON decoder and reference rules.
-async function loadInstallation(serverPath) {
+export async function loadInstallation(serverPath) {
   try {
     const server = realpathSync(serverPath);
     const manifest = findPackageJSON("@veraanchor/evidence-client", pathToFileURL(server));
@@ -57,14 +57,14 @@ async function loadInstallation(serverPath) {
   }
 }
 
-// The four fields exactly as written, or a refusal. Nothing is trimmed, repaired or filled in.
-async function readReference(path, client) {
+// One bounded, strict JSON value from a regular file that is not a symbolic link, or a refusal.
+export async function readJson(path, client, maxBytes) {
   let bytes;
   let file;
   try {
     file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if (!(await file.stat()).isFile()) throw invalid("file_not_regular");
-    const { bytesRead, buffer } = await file.read(Buffer.alloc(REFERENCE_BYTES + 1), 0, REFERENCE_BYTES + 1, 0);
+    const { bytesRead, buffer } = await file.read(Buffer.alloc(maxBytes + 1), 0, maxBytes + 1, 0);
     bytes = buffer.subarray(0, bytesRead);
   } catch (e) {
     if (e instanceof Stop) throw e;
@@ -72,10 +72,15 @@ async function readReference(path, client) {
   } finally {
     await file?.close();
   }
-  if (bytes.length > REFERENCE_BYTES) throw invalid("file_too_large");
+  if (bytes.length > maxBytes) throw invalid("file_too_large");
   const json = client.decodeStrictJson(bytes);
   if (!json.ok) throw invalid(json.failure);
-  const reference = client.parseDatasetRef(json.value);
+  return json.value;
+}
+
+// The four fields exactly as written, or a refusal. Nothing is trimmed, repaired or filled in.
+export async function readReference(path, client) {
+  const reference = client.parseDatasetRef(await readJson(path, client, REFERENCE_BYTES));
   if (!reference.ok) throw invalid(reference.error.code, reference.error.field);
   return reference.value;
 }
