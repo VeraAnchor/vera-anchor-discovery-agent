@@ -46,6 +46,14 @@ const client = (status: string, reasonCode: string) => ({ kind: "client", status
 const source = (status: string, reasonCode: string) => ({ kind: "source", source: "explorer", layer: "client_gate", status, reasonCode });
 const NOT_FOUND = source("not_found", "active_manifest_not_found");
 const says = (...outcomes: object[]): Answer[] => outcomes.map((outcome) => ({ outcome }));
+const mirrored = (over: object): object => observation({ status: "resolved", reasonCode: null, observation: { ...seen, ...over } });
+// The same envelope in a reply written out here, with other members beside its result when `more` names them.
+const reply = (tool: string, outcome: object, isError: boolean, more = ""): Answer => ({
+  raw: `{"jsonrpc":"2.0","id":$ID,${more}"result":${JSON.stringify({
+    structuredContent: { schemaVersion: "va.evidence-mcp.result.v2", tool, network: "mainnet", outcome, remedy: "none" }, content: [], isError,
+  })}}\n`,
+});
+const flagged = (tool: string, outcome: object): Answer => reply(tool, outcome, true);
 
 // ---- One run ----
 
@@ -112,6 +120,15 @@ test("an exact citation: resolved and observed in one process, the reference unc
   assert.equal((await replay(says(RESOLVED, OBSERVED))).out, r.out, "the same answers give the same bytes");
 });
 
+test("a publication that names its transaction is observed too, though the Mirror's block writes the ID in its own form", async () => {
+  const named = { ...facts, publication: { ...publication, transactionId: "0.0.7001-1700000000-5" } };
+  const outcome = observation({ status: "resolved", reasonCode: null, observation: { ...seen, transaction: { transactionId: "0.0.7001@1700000000.000000005", consensusTimestamp: null } } });
+  const r = await replay(says(
+    resolution({ observation: { ...RESOLVED.observation, ...named } }), { ...outcome, explorer: { ...outcome.explorer, observation: named } },
+  ));
+  assert.deepEqual([r.code, r.report.result, r.report.error], [0, "observed", null], r.err);
+});
+
 test("the example file is the README's citation", () => {
   const block = /```json\n(\{\n {2}"type": "dataset",[^`]*)```/.exec(readFileSync(at("../README.md"), "utf8"));
   assert.equal(block?.[1], readFileSync(CITATION, "utf8"));
@@ -159,6 +176,12 @@ test("answers to the resolve: each keeps its own outcome, and only a resolution 
   })));
 });
 
+test("a refusal keeps its meaning when it is flagged as an error, as the server flags a stale reference", async () => {
+  const stale = client("stale_reference", "active_version_changed");
+  const r = await replay([flagged(RESOLVE, stale)]);
+  assert.deepEqual([r.code, r.report.result, r.report.resolve.outcome, r.report.error], [2, "not_confirmed", stale, null]);
+});
+
 test("answers to the observation: each keeps its own outcome, and nothing is asked again", parallel, async (t) => {
   const mirror = (status: string, reasonCode: string) => observation({ status, reasonCode, observation: null });
   const rows: [string, object, number][] = [
@@ -187,6 +210,17 @@ test("a server that answers wrongly, or not at all: exit 70 by a fixed code, nev
     ["no handle", "handle_unavailable", says(resolution({ resolutionHandle: null }))],
     ["handle of another form", "handle_unavailable", says(resolution({ resolutionHandle: "SECRET" }))],
     ["resolved without a message", "reply_invalid", says(RESOLVED, observation({ status: "resolved", reasonCode: null, observation: null }))],
+    ["an empty message", "reply_invalid", says(RESOLVED, observation({ status: "resolved", reasonCode: null, observation: {} }))],
+    ["a message without its digest", "reply_invalid", says(RESOLVED, mirrored({ messageSha3_512: undefined }))],
+    ["another sequence number", "reply_invalid", says(RESOLVED, mirrored({ sequenceNumber: 4102 }))],
+    ["another topic", "reply_invalid", says(RESOLVED, mirrored({ topicId: "0.0.7102" }))],
+    ["another network", "reply_invalid", says(RESOLVED, mirrored({ network: "testnet" }))],
+    // Explorer and Mirror agree with each other here, but not with what was resolved.
+    ["another publication than the one resolved", "reply_invalid", says(resolution({
+      observation: { ...RESOLVED.observation, publication: { ...publication, sequenceNumber: 4102, messageId: "4102@0.0.7101" } },
+    }), OBSERVED)],
+    ["a resolution flagged as an error", "reply_invalid", [flagged(RESOLVE, RESOLVED), ...says(OBSERVED)]],
+    ["an observation flagged as an error", "reply_invalid", [...says(RESOLVED), flagged(OBSERVE, OBSERVED)]],
     ["earlier contract", "contract_unsupported", [{ outcome: RESOLVED, envelope: { schemaVersion: "va.evidence-mcp.result.v1" } }]],
     ["another tool's answer", "reply_invalid", [{ outcome: RESOLVED, envelope: { tool: OBSERVE } }]],
     ["another protocol", "contract_unsupported", [], { protocol: "2024-11-05" }],
@@ -206,6 +240,17 @@ test("a server that answers wrongly, or not at all: exit 70 by a fixed code, nev
     assert.equal(r.started.length, 1);
     if (more?.refuse !== undefined) assert.match(r.err, /^server: environment_refused\n/);
   })));
+});
+
+test("a reply with both a result and an error is refused, whatever the error's value", async () => {
+  const observed = async (more: string): Promise<unknown[]> => {
+    const r = await replay([...says(RESOLVED), reply(OBSERVE, OBSERVED, false, more)]);
+    return [r.code, r.report.result, r.report.observe === null, r.report.error];
+  };
+  assert.deepEqual(await observed(""), [0, "observed", false, null], "the same reply without an error is a success");
+  for (const error of ['{"code":-32603,"message":"SECRET"}', "null", "false"]) {
+    assert.deepEqual(await observed(`"error":${error},`), [70, "not_established", true, { code: "reply_invalid", field: null }], error);
+  }
 });
 
 test("time: a server that never answers is ended at the limit, and one that will not stop after its answer is killed", parallel, async (t) => {

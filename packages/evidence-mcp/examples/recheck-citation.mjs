@@ -15,12 +15,14 @@ import { open, readFile } from "node:fs/promises";
 import { findPackageJSON } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const EXIT = { observed: 0, not_confirmed: 2, invalid_reference: 64, not_established: 70 };
 const CONTRACT = "va.evidence-mcp.result.v2";
 const PROTOCOL = "2025-11-25";
 const RESOLVE = "vera.resolve_public_evidence";
 const OBSERVE = "vera.verify_public_evidence";
+const RESULTS = ["publication_resolution", "publication_observation"];
 const REFERENCE_BYTES = 8192;
 const OUTPUT_BYTES = 2 * 1024 * 1024;
 const TIME_LIMIT_MS = 30000;
@@ -118,12 +120,16 @@ async function withServer(server, client, limitMs, work) {
     if (!reply.ok || reply.value?.jsonrpc !== "2.0" || reply.value.id !== id || typeof reply.value.result !== "object" || reply.value.result === null) {
       throw failed("reply_invalid");
     }
+    // A reply has a result or an error, never both, and an error of any value counts.
+    if (Object.hasOwn(reply.value, "error")) throw failed("reply_invalid");
     return reply.value.result;
   };
   const call = async (tool, args) => {
-    const envelope = (await request("tools/call", { name: tool, arguments: args })).structuredContent;
+    const { structuredContent: envelope, isError = false } = await request("tools/call", { name: tool, arguments: args });
     if (envelope?.schemaVersion !== CONTRACT) throw failed("contract_unsupported");
     if (envelope.tool !== tool || typeof envelope.outcome?.kind !== "string") throw failed("reply_invalid");
+    // The server flags refusals such as stale_reference as errors, and they keep their meaning. It never flags a result.
+    if (isError !== false && RESULTS.includes(envelope.outcome.kind)) throw failed("reply_invalid");
     return envelope;
   };
 
@@ -154,6 +160,15 @@ const refused = (o) => (
   (o.kind === "client" && (o.status === "stale_reference" || o.status === "incomplete" || o.reasonCode === "public_scope_denied"))
   || (o.kind === "source" && (o.status === "not_found" || o.status === "conflict"))
 );
+
+// Whether an observation is whole and of the publication that was resolved. The client's own snapshot rules decide its
+// shape and that Explorer and Mirror name one message; the server builds its answer with the same rules.
+function observesResolved(client, ref, publication, { explorer, mirror }) {
+  const side = (from, observation) => ({ source: from?.source, status: from?.status, reasonCode: from?.reasonCode, observation });
+  return isDeepStrictEqual(explorer?.observation?.publication, publication) && client.createPublicationObservationSnapshot({
+    ref, explorer: side(explorer, { ref, ...explorer?.observation }), mirror: side(mirror, mirror.observation),
+  }).ok;
+}
 
 export async function recheckCitation(serverPath, referencePath, limitMs = TIME_LIMIT_MS) {
   const report = { result: "not_established", reference: null, resolve: null, observe: null, error: null };
@@ -186,7 +201,7 @@ export async function recheckCitation(serverPath, referencePath, limitMs = TIME_
       const mirror = observed.outcome.mirror;
       if (mirror?.status === "conflict" || mirror?.status === "invalid") report.result = "not_confirmed";
       if (mirror?.status === "resolved") {
-        if (typeof mirror.observation !== "object" || mirror.observation === null) throw failed("reply_invalid");
+        if (!observesResolved(client, reference, outcome.observation.publication, observed.outcome)) throw failed("reply_invalid");
         report.result = "observed";
       }
     });
