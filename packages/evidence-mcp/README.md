@@ -35,7 +35,7 @@ TLS-inspecting or mandatory proxy).
 It prints nothing and should return to the prompt:
 
 ```sh
-npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1 < /dev/null
+npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.2 < /dev/null
 ```
 
 Doing this first keeps the download out of Claude Code's server start-up time limit.
@@ -43,7 +43,7 @@ Doing this first keeps the download out of Claude Code's server start-up time li
 **2. Register the server:**
 
 ```sh
-claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.1
+claude mcp add --transport stdio vera-evidence -- npx -y --ignore-scripts @veraanchor/evidence-mcp@0.1.2
 ```
 
 Always name the exact version. The package pins every dependency, direct and transitive, through its published
@@ -54,7 +54,7 @@ start; the controlled installation below starts without contacting the registry.
 
 > Call vera.get_capabilities and tell me what is supported on testnet and on mainnet.
 
-Expect `va.evidence-mcp.capabilities.v5`, server version `0.1.1`, search and resolve supported on both networks, both
+Expect `va.evidence-mcp.capabilities.v5`, server version `0.1.2`, search and resolve supported on both networks, both
 networks `supported` under `observation.networks`, and `vera.build_verification_report` listed as `unsupported`. Read
 `observation.networks` for publication observation: the nested `client` block describes the underlying library alone
 and reports `observe` as not implemented.
@@ -85,7 +85,7 @@ own and point the host at absolute paths:
 ```sh
 mkdir vera-evidence && cd vera-evidence
 npm init -y
-npm install --save-exact --ignore-scripts @veraanchor/evidence-mcp@0.1.1
+npm install --save-exact --ignore-scripts @veraanchor/evidence-mcp@0.1.2
 claude mcp add --transport stdio vera-evidence -- "$(command -v node)" "$PWD/node_modules/@veraanchor/evidence-mcp/dist/cli.js"
 ```
 
@@ -207,8 +207,10 @@ Dataset can be resolved.
 | macOS, Windows without WSL | Not tested |
 | Node.js | 24 only. The server refuses to start on any other major version |
 
-These host tests used 0.1.0. Release 0.1.1 changes package metadata, documentation and the version the server reports; its
-tools, schemas, network behaviour and dependencies are those of 0.1.0.
+These host tests used 0.1.0. Release 0.1.1 changed package metadata, documentation and the version the server reports.
+Release 0.1.2 adds guidance on selecting, citing and stopping to the descriptions of the search, resolve and verify tools, and
+moves from `@veraanchor/verifier` 0.5.1 to 0.5.3, which answers `MIRROR_RESPONSE_INVALID` to more Mirror replies that are malformed
+or contradict themselves. Tool names, inputs, result fields and network requests are those of 0.1.0.
 
 The interface is identified by `va.evidence-mcp.result.v2` and `va.evidence-mcp.capabilities.v5`. A `0.x` release may
 change it; a change to the wire contract comes with a new contract identifier.
@@ -292,7 +294,7 @@ Only `src/serve.ts`, `src/transportNode.ts` and the two Mirror modules import th
 timer, I/O or output, and no server.
 
 There are three runtime dependencies, all pinned exactly: `@veraanchor/evidence-client` 0.1.0, which has none of its own,
-`@veraanchor/verifier` 0.5.1, and `@modelcontextprotocol/server` 2.6.0. The verifier brings `@noble/hashes` 2.5.0, which it
+`@veraanchor/verifier` 0.5.3, and `@modelcontextprotocol/server` 2.6.0. The verifier brings `@noble/hashes` 2.5.1, which it
 does not load on Node. Only `src/mirrorObserver.ts` imports the verifier; the server loads it at start-up, and the package
 entry does not. The SDK brings `@modelcontextprotocol/core` 2.6.0, `zod` and `@opentelemetry/api`. The SDK names the last two
 by range; the package's `npm-shrinkwrap.json` holds them at 4.6.7 and 1.9.1, so an install of this package takes exactly these
@@ -373,9 +375,10 @@ status and code. `src/serve.ts` wires it into the server's core, and the one way
 - **Stopping:** a cancellation or the deadline rejects at once, stops live reads and allows no further one. The verifier has no
   signal of its own; its late result is dropped. Every read also has the observation's own limit and tests it by the clock before
   each lookup and connection, so a timer that a busy process delivers late lets nothing start.
-- **Malformed replies:** the verifier converts some values before it checks them, and keeps one of several copies of a row. A
-  sequence, chunk or group number with a fraction, a transaction ID that is not text, and copies of a chunk that disagree on
-  its group or total are therefore withheld from it. Its answer is `MIRROR_RESPONSE_INVALID`.
+- **Malformed replies:** a sequence, chunk or group number with a fraction, a transaction ID that is not text, and copies of a
+  chunk that disagree on its group or total are withheld from the verifier, which also refuses them itself. It alone refuses
+  numbers written as text in anything but plain digits, and copies of the named message with different consensus times. The
+  answer is `MIRROR_RESPONSE_INVALID`.
 - **Errors:** what the Mirror did is an outcome. What was decided here is a rejection with a fixed `code` and is never given as the
   Mirror's answer: `cancelled`, `deadline_exceeded`, `scope_invalid`, `egress_denied`, `operation_limit`, `rate_limited`,
   `verifier_failed` or `inconsistent_result`.

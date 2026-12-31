@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { REFUSED_ENVIRONMENT, SHUTDOWN_SIGNALS } from "../src/lifecycle.ts";
 import { LIMITS } from "../src/schemas.ts";
 import { OBSERVATION_TOOLS } from "../src/tools.ts";
+import { DESCRIPTIONS } from "./fixtures/descriptions.ts";
 import { fakeNet, manualScheduler, tick } from "./fixtures/fakeNet.ts";
 import "./fixtures/source-client.ts";
 
@@ -114,6 +115,7 @@ test("serving", parallel, async (t) => {
       const e = await c.end();
       assert.equal(e.frames.length, 7);
       assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
+      assert.deepEqual(byId(e.frames, 1).result.tools.map((x: Frame) => x.description), DESCRIPTIONS);
       const caps = outcome(byId(e.frames, 2));
       const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as { version: string };
       assert.deepEqual(caps.server, { name: "vera-evidence-mcp", version: pkg.version });
@@ -147,8 +149,9 @@ test("serving", parallel, async (t) => {
       await c.frames(3);
       c.child.stdin.end();
       const e = await c.end();
-      assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.1.1" } });
+      assert.deepEqual(byId(e.frames, 0).result, { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "vera-evidence-mcp", version: "0.1.2" } });
       assert.equal(JSON.stringify(byId(e.frames, 1).result.tools), LISTING);
+      assert.deepEqual(byId(e.frames, 1).result.tools.map((x: Frame) => x.description), DESCRIPTIONS);
       assert.deepEqual(outcome(byId(e.frames, 2)), UNREACHED);
       assert.deepEqual([e.code, e.err], [0, LOOKED_UP]);
     }),

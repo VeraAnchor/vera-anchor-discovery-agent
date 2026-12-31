@@ -371,7 +371,7 @@ export const RESULT_SCHEMA_VERSION_V2 = "va.evidence-mcp.result.v2";
 export const CAPABILITIES_VERSION_V5 = "va.evidence-mcp.capabilities.v5";
 export const OBSERVATION_MODE = "publication_observation";
 // The pinned verifier release whose Mirror resolver observes. A test pins it to package.json.
-export const VERIFIER = deepFreeze({ name: "@veraanchor/verifier", version: "0.5.1" } as const);
+export const VERIFIER = deepFreeze({ name: "@veraanchor/verifier", version: "0.5.3" } as const);
 
 // One handle: 32 random bytes as 43 base64url characters. Any text of this form is admissible; anything else is an
 // invalid argument.
