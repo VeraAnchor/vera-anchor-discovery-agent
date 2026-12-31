@@ -1,6 +1,6 @@
 {
   "name": "@veraanchor/evidence-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "mcpName": "io.github.VeraAnchor/evidence-mcp",
   "description": "Local read-only MCP server for public Vera Anchor Dataset evidence: search, exact version resolution and Hedera Mirror publication observation on testnet and mainnet. Observation is not verification. Reports are not available.",
   "license": "MIT",
@@ -51,7 +51,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
     "@veraanchor/evidence-client": "0.1.0",
-    "@veraanchor/verifier": "0.5.1"
+    "@veraanchor/verifier": "0.5.3"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

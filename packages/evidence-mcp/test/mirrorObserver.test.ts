@@ -195,6 +195,19 @@ test("row 35: copies that agree, in any order, still give the digest of the whol
   assert.deepEqual(elsewhere, { source: "mirror", status: "conflict", reasonCode: "MIRROR_MESSAGE_SCOPE_MISMATCH", observation: null });
 });
 
+test("row 36: copies of the named message with different consensus times give no digest; another chunk's time is not compared", async () => {
+  const [one, two, three] = PARTS;
+  const later = (part: Record<string, unknown>): Record<string, unknown> => ({ ...part, consensus_timestamp: "1700000009.000000000" });
+  const run = (before: unknown[], after_: unknown[]) => rig().observe(requestOf("testnet"), table({ [messagePath("testnet")]: two, [BEFORE]: { messages: before }, [AFTER]: { messages: after_ } }));
+  for (const rows of permutations([later(two), two, three])) assert.deepEqual(await run([one], rows), INVALID);
+  for (const rows of permutations([one, later(two)])) assert.deepEqual(await run(rows, [three]), INVALID);
+  for (const rows of [...permutations([two, three]), ...permutations([three, later(three)])]) {
+    const o = await run([one], rows);
+    assert.ok(o.status === "resolved");
+    assert.deepEqual([o.observation.messageSha3_512, o.observation.consensusTimestamp], [sha3("one-two-three"), two.consensus_timestamp]);
+  }
+});
+
 // ---- Malformed identifiers ----
 
 test("rows 32-33: a sequence number with a fraction is malformed, never rounded to a match or to a contradiction", async () => {
@@ -206,8 +219,10 @@ test("rows 32-33: a sequence number with a fraction is malformed, never rounded 
     const s = snapshotOf("testnet", locatorOf("testnet"), o);
     assert.ok(s.ok && !s.value.checkedClaims.some((c) => c.startsWith("mirror_")), value);
   }
-  for (const value of ["40256", '"40256"', "40256.0", "40256.000", "4.0256e4", "402560E-1", '"4.0256e+4"']) assert.equal((await run(value)).status, "resolved", value);
+  for (const value of ["40256", '"40256"', "40256.0", "40256.000", "4.0256e4", "402560E-1"]) assert.equal((await run(value)).status, "resolved", value);
   for (const value of ["1", '"1"', "1.0", "40257", "10e-1"]) assert.deepEqual(await run(value), { source: "mirror", status: "conflict", reasonCode: "MIRROR_MESSAGE_SCOPE_MISMATCH", observation: null }, value);
+  // As text, only plain digits are a number: any other notation is malformed, not converted to a match or to a contradiction.
+  for (const value of ['"0x9D40"', '"0x1"', '" 40256 "', '"+040256"', '"040256"', '"40256.0"', '"4.0256e+4"']) assert.deepEqual(await run(value), INVALID, value);
   for (const value of ["0", "-40256", "9007199254740993", "1e400", "null", "[40256]", '""', '"x"']) assert.deepEqual(await run(value), INVALID, value);
 });
 
@@ -221,6 +236,7 @@ test("rows 33, 36: the other whole numbers of a chunk are not rounded either, in
   const bad: [string, string][] = [
     [swap(m, "number", "2", "2.0000000000000001"), w], [swap(m, "total", "3", "3.0000000000000001"), w], [swap(m, "nonce", "0", "1e-400"), w],
     [m, swap(w, "sequence_number", "40257", "40257.000000000001")], [m, swap(w, "number", "3", "3.0000000000000001")], [m, swap(w, "total", "3", "3.0000000000000001")], [m, swap(w, "total", "3", '"3.0000000000000001"')],
+    [swap(m, "nonce", "0", "false"), w], [m, swap(w, "nonce", "0", "[]")], [swap(m, "total", "3", '"0x3"'), w],
     [m, swap(w, "nonce", "0", "1e-400")], [m, swap(g, "seconds", "1700000000", "1700000000.00000001")], [m, swap(g, "nanos", "1", "1.00000000000000001")],
   ];
   for (const [first, last] of bad) assert.deepEqual(await run(first, last), INVALID, `${first} ${last}`);

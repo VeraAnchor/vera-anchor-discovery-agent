@@ -10,7 +10,7 @@ const V = "1a111111-2222-4333-8444-55555555555f";
 const TTL = 300000;
 
 const snapshot = (over: Partial<ResolutionSnapshot> = {}): ResolutionSnapshot => ({
-  profile: { schemaVersion: "va.evidence-mcp.result.v2", mode: "publication_observation", verifier: "0.5.1" },
+  profile: { schemaVersion: "va.evidence-mcp.result.v2", mode: "publication_observation", verifier: "0.5.3" },
   receivedAt: "2026-12-21T00:00:00.000Z",
   ref: { type: "dataset", network: "testnet", datasetKey: "demo", datasetVersionId: V },
   datasetId: "0d000000-0000-4000-8000-00000000000d", version: 1, datasetFingerprint: "a".repeat(128), manifestHash: null,

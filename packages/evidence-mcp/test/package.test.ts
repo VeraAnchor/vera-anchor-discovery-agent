@@ -169,7 +169,7 @@ test("the live check is not a test file, is not packed and refuses to run withou
 test("the manifest is public, MIT, ESM, an explicit file list, with one bin, three exactly pinned dependencies and no lifecycle scripts", () => {
   const pkg = JSON.parse(readFileSync(at("../package.json"), "utf8")) as Record<string, unknown>;
   assert.equal(pkg.name, "@veraanchor/evidence-mcp");
-  assert.equal(pkg.version, "0.1.1");
+  assert.equal(pkg.version, "0.1.2");
   assert.equal(pkg.mcpName, "io.github.VeraAnchor/evidence-mcp");
   assert.deepEqual(pkg.repository, { type: "git", url: "git+https://github.com/VeraAnchor/vera-anchor-discovery-agent.git", directory: "packages/evidence-mcp" });
   assert.equal(pkg.license, "MIT");
@@ -180,7 +180,7 @@ test("the manifest is public, MIT, ESM, an explicit file list, with one bin, thr
   assert.deepEqual(pkg.publishConfig, { access: "public" });
   // Exactly the MCP SDK server package and the published verifier at their qualified versions, and this repository's
   // Evidence Client: no range, no fourth runtime package.
-  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.1.0", "@veraanchor/verifier": "0.5.1" });
+  assert.deepEqual(pkg.dependencies, { "@modelcontextprotocol/server": "2.6.0", "@veraanchor/evidence-client": "0.1.0", "@veraanchor/verifier": "0.5.3" });
   const client = JSON.parse(readFileSync(at("../../evidence-client/package.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual([client.name, client.version, client.dependencies], ["@veraanchor/evidence-client", "0.1.0", undefined]);
   // One executable, which is not an export: it can be run but not imported by path.
@@ -196,8 +196,8 @@ test("the manifest is public, MIT, ESM, an explicit file list, with one bin, thr
   assert.deepEqual(wrap.packages[""]?.dependencies, pkg.dependencies);
   const locked = Object.entries(wrap.packages).filter(([path]) => path !== "");
   assert.deepEqual(locked.map(([path, r]) => `${path.slice(path.lastIndexOf("node_modules/") + 13)}@${String(r.version)}`).sort(), [
-    "@modelcontextprotocol/core@2.6.0", "@modelcontextprotocol/server@2.6.0", "@noble/hashes@2.5.0", "@opentelemetry/api@1.9.1",
-    "@veraanchor/evidence-client@0.1.0", "@veraanchor/verifier@0.5.1", "zod@4.6.7",
+    "@modelcontextprotocol/core@2.6.0", "@modelcontextprotocol/server@2.6.0", "@noble/hashes@2.5.1", "@opentelemetry/api@1.9.1",
+    "@veraanchor/evidence-client@0.1.0", "@veraanchor/verifier@0.5.3", "zod@4.6.7",
   ]);
   for (const [path, r] of locked) {
     assert.match(String(r.resolved), /^https:\/\/registry\.npmjs\.org\/[@a-z/-]+\/-\/[a-z-]+-[0-9.]+\.tgz$/, path);

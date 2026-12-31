@@ -63,15 +63,15 @@ function isJson(headers: Extract<HttpsReply, { kind: "response" }>["headers"]): 
   return types.length === 1 && /^application\/json[ \t]*(?:;|$)/i.test(types[0] ?? "");
 }
 
-// ---- What the verifier cannot see, or does not compare ----
+// ---- What is held back from the verifier ----
 //
-// It converts before it checks, and keeps one of several copies of a row. Three malformed replies would pass that way, so they
-// are held back here and reach it as a body that is not usable. Everything else about a reply is left to it.
+// Three malformed replies reach it as a body that is not usable. Since 0.5.3 it refuses them itself; earlier releases did not.
+// The checks stay as this transport's own, so that no release of it decides them alone. Everything else is left to it.
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const listOf = (v: unknown, name: string): unknown[] => { const list = isObject(v) ? v[name] : null; return Array.isArray(list) ? list : []; };
 
-// The members it converts with Number(), or that JSON.parse converts for it. Both round: 40256.000000000001 becomes 40256.
+// The members that must be whole numbers. Number() and JSON.parse round: 40256.000000000001 becomes 40256.
 const WHOLE = new Set(["sequence_number", "number", "total", "nonce", "seconds", "nanos"]);
 
 // Whether a decimal number has no fraction, judged by its digits. Text of another form is for the verifier to refuse.
@@ -99,7 +99,7 @@ function readJson(body: Uint8Array): { readonly value: unknown } | null {
   return whole ? { value } : null;
 }
 
-// It turns an identifier into text first, and a list of one string becomes that string.
+// Turned into text, a list of one string becomes that string.
 const hasTextId = (row: unknown): boolean => !isObject(row) || row.transaction_id === undefined || row.transaction_id === null || typeof row.transaction_id === "string";
 
 // The members that make up a chunk group's identifier. Naming them fixes their order and leaves out any other.
@@ -109,8 +109,8 @@ const GROUP = [
 ];
 const numberOf = (v: unknown): number | null => (typeof v === "number" || typeof v === "string" ? Number(v) : null);
 
-// Of two copies of one message it compares the bytes and the chunk number, and keeps the later one. Were they to differ in the
-// group or its total, the order of the rows would decide whether there is a digest. Remembers every row it is shown.
+// Were two copies of one message to differ in the group or its total, the order of the rows could decide whether there is a
+// digest. The verifier compares the bytes, the chunk number and the addressed message's time. Remembers every row it is shown.
 function createCopyCheck(): (row: unknown) => boolean {
   const seen = new Map<string, string>();
   return (row) => {
