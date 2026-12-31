@@ -22,6 +22,7 @@ public data.
 | You want to | Go to |
 |---|---|
 | Recheck a citation, or try one with a known example | Steps 1 and 2 of the [quick start](#quick-start-with-claude-code), then [Recheck a citation you received](#recheck-a-citation-you-received) |
+| Recheck a citation from a file, without an assistant | [Recheck from a script or CI](#recheck-from-a-script-or-ci) |
 | Look for public Datasets | The whole [quick start](#quick-start-with-claude-code) |
 | Cite a version so that others can recheck it | [Write a citation](#write-a-citation) |
 | Know what a result does and does not mean | [What you need to know](#what-you-need-to-know) |
@@ -121,6 +122,9 @@ listed in Vera Anchor Explorer on Hedera mainnet. The link opens the active vers
 ```
 ````
 
+If you can, also share that JSON as a file of its own. A recipient can then [recheck it](#recheck-from-a-script-or-ci) without
+anyone retyping an identifier.
+
 Never put a `resolutionHandle` in a citation. It expires after 300 seconds and works only in the server that issued it.
 
 ### Recheck a citation you received
@@ -148,6 +152,7 @@ the Mirror returned a message there. A newer version may have become active sinc
 
 | If you get | Do this |
 |---|---|
+| `not_found` | No active Dataset has this key on this network. Compare the key and network with the original citation, character by character, before concluding anything about the Dataset: one mistyped character gives this answer. Do not search for a replacement |
 | `stale_reference` | The reference as supplied does not currently resolve as the active version. Compare all four fields with the citation, the network included. If they match, the cited version may have been superseded, or the citation itself may name the wrong version, key or network. The result does not say which, and this release cannot recheck a version that is not active. That does not make the cited version invalid. Ask whoever cited it. Do not swap in another version or network: the `select_again` remedy leads to a different version, not to the cited one |
 | `handle_expired` | Resolve the same reference again |
 | Mirror `unavailable` | The Mirror gave no usable answer; the reason code says why. Try again later |
@@ -158,6 +163,41 @@ Explorer names the message and the Mirror reports what is at that position, but 
 the Dataset or the transaction to the message. Contents, ownership, consensus authenticity and scientific validity are not
 checked either. This server reads no Dataset files: checking a copy you hold needs separately authorized evidence and a
 separate verification.
+
+### Recheck from a script or CI
+
+[`recheck-citation.mjs`](https://github.com/VeraAnchor/vera-anchor-discovery-agent/blob/main/packages/evidence-mcp/examples/recheck-citation.mjs)
+is an example script that reads the reference from a file, so that no person or model has to copy an identifier. It starts
+this server, resolves exactly that reference, observes its publication once and stops the server. It never searches, retries
+or tries another version or network. It is not part of the npm package.
+
+**You need** Node.js 24 and the [controlled installation](#controlled-installation); the `claude mcp add` line is not
+needed. Copy the script and
+[`evidence-reference.json`](https://github.com/VeraAnchor/vera-anchor-discovery-agent/blob/main/packages/evidence-mcp/examples/evidence-reference.json),
+the example citation above as a file, into the `vera-evidence` directory, then run there:
+
+```sh
+node recheck-citation.mjs node_modules/@veraanchor/evidence-mcp/dist/cli.js evidence-reference.json
+```
+
+To check another citation, save its JSON unchanged and name that file instead. The file holds the four fields and nothing
+else, in at most 8 KiB, and is not a symbolic link.
+
+stdout is one JSON line: `result`, the `reference` as read, the server's own answers under `resolve` and `observe` (without
+the handle), and `error` when the check itself failed. stderr is for people.
+
+| Exit code | `result` | It means |
+|---|---|---|
+| 0 | `observed` | Explorer lists this exact version as active, and the Mirror returned a message at the position it names. **Not that the Dataset is verified or approved, or that consensus was authenticated** |
+| 2 | `not_confirmed` | A source answered, but not with that. `resolve.outcome` or `observe.outcome.mirror` says how: `not_found`, `stale_reference`, `incomplete`, `denied` or `conflict`. See the table above |
+| 64 | `invalid_reference` | The arguments, the file or a field is wrong; `error` names which. No server was started |
+| 70 | `not_established` | No usable answer, so nothing is known either way. Either an answer says so, such as a `transport` failure or a Mirror `unavailable`, or `error` names what failed, such as `server_ended` or `time_limit` |
+
+- **Only the active version resolves.** A citation that gives 0 today can give 2 once a newer version is active, with nothing
+  wrong. Run this at a release or on a schedule and have a person read a 2; do not make it a required check on every change.
+- **A valid reference can still be the wrong one.** A complete reference to another real Dataset resolves and gives 0. Nothing
+  in the reference, Explorer or the Mirror shows which Dataset was meant. Compare it with a copy you obtained separately.
+- **What stays unchecked** is what the previous section lists. `uncheckedClaims` in the output repeats it.
 
 ## What you need to know
 
