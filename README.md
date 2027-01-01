@@ -1,5 +1,7 @@
 # Vera Anchor Evidence MCP and Evidence Client
 
+[Explore Vera Anchor developer tools](https://veraanchor.com/build)
+
 Read-only tools for looking up **public Vera Anchor Dataset evidence**. Someone cites an exact Dataset version; you check
 whether Vera Anchor Explorer still lists that version as the active one, which Hedera message it names as the
 publication, and what the public Hedera Mirror Node reports at that position.
